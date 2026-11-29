@@ -51,6 +51,14 @@ struct SSEParser {
         return flush()
     }
 
+    /// 取走已缓冲的单行事件。
+    /// URLSession 的 `AsyncLineSequence` 会吞掉空行，若只按空行分帧，
+    /// 所有 `data: {...}` 都会被永久缓冲；这里在每个 data 行后主动取一次。
+    mutating func drainBufferedEvent() -> SSEEvent? {
+        guard !dataLines.isEmpty else { return nil }
+        return flush()
+    }
+
     mutating func reset() {
         dataLines.removeAll()
         eventName = nil

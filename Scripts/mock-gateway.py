@@ -59,8 +59,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
+        self.send_header("Transfer-Encoding", "chunked")
         self.send_header("Connection", "close")
         self.end_headers()
+
+        def write_chunk(payload: bytes):
+            # HTTP/1.1 分块传输：真实服务器（含 OpenClaw 网关）也走 chunked，
+            # 用关闭连接定界的响应会让 URLSession 读不到流式内容
+            self.wfile.write(f"{len(payload):X}\r\n".encode() + payload + b"\r\n")
+            self.wfile.flush()
 
         model = request.get("model", "openclaw/coordinator")
         chunks = [REPLY[i:i + 6] for i in range(0, len(REPLY), 6)]
@@ -77,10 +84,11 @@ class Handler(BaseHTTPRequestHandler):
                     }
                 ],
             }
-            self.wfile.write(f"data: {json.dumps(payload, ensure_ascii=False)}\n\n".encode())
-            self.wfile.flush()
+            body = f"data: {json.dumps(payload, ensure_ascii=False)}\n\n".encode()
+            write_chunk(body)
             time.sleep(0.05)
-        self.wfile.write(b"data: [DONE]\n\n")
+        write_chunk(b"data: [DONE]\n\n")
+        self.wfile.write(b"0\r\n\r\n")
         self.wfile.flush()
 
 

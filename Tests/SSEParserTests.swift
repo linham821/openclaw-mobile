@@ -49,4 +49,12 @@ final class SSEParserTests: XCTestCase {
         XCTAssertNil(parser.finish())
         XCTAssertNil(parser.ingest(line: ""))
     }
+
+    /// URLSession 的行序列会吞掉空行，必须能主动取走单行事件
+    func testDrainBufferedEventWithoutBlankLine() {
+        var parser = SSEParser()
+        XCTAssertNil(parser.ingest(line: "data: {\"choices\":[]}"))
+        XCTAssertEqual(parser.drainBufferedEvent()?.data, "{\"choices\":[]}")
+        XCTAssertNil(parser.drainBufferedEvent())
+    }
 }

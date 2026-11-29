@@ -130,29 +130,30 @@ struct OpenClawClient {
         var parser = SSEParser()
         var sawDone = false
         var didEmitFinish = false
+        var didEmitStarted = false
 
-        for try await line in bytes.lines {
-            try Task.checkCancellation()
-            guard let event = parser.ingest(line: line) else { continue }
+        /// 处理单个 SSE 事件；返回 true 表示已收到 [DONE]
+        func handle(_ event: SSEEvent) throws -> Bool {
             if event.data == SSEParser.doneMarker {
                 sawDone = true
                 if !didEmitFinish {
                     continuation.yield(.finished(finishReason: nil))
                     didEmitFinish = true
                 }
-                break
+                return true
             }
-            guard !event.data.isEmpty, let payload = event.data.data(using: .utf8) else { continue }
+            guard !event.data.isEmpty, let payload = event.data.data(using: .utf8) else { return false }
             guard let chunk = try? JSONDecoder().decode(ChatCompletionChunk.self, from: payload) else {
-                continue
+                return false
             }
             if let errorBody = chunk.error {
                 throw AppError.server(code: 200, message: errorBody.message ?? "网关流内返回错误")
             }
-            if let id = chunk.id, !id.isEmpty {
+            if let id = chunk.id, !id.isEmpty, !didEmitStarted {
+                didEmitStarted = true
                 continuation.yield(.started(serverID: id))
             }
-            guard let choice = chunk.choices?.first else { continue }
+            guard let choice = chunk.choices?.first else { return false }
             if let reasoning = choice.delta?.reasoningContent, !reasoning.isEmpty {
                 continuation.yield(.reasoningDelta(reasoning))
             }
@@ -163,6 +164,14 @@ struct OpenClawClient {
                 continuation.yield(.finished(finishReason: finish))
                 didEmitFinish = true
             }
+            return false
+        }
+
+        for try await line in bytes.lines {
+            try Task.checkCancellation()
+            // AsyncLineSequence 不产出空行，因此每个 data 行都要主动取走缓冲
+            if let event = parser.ingest(line: line), try handle(event) { break }
+            if let event = parser.drainBufferedEvent(), try handle(event) { break }
         }
 
         if !sawDone, !didEmitFinish {
