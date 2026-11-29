@@ -60,10 +60,20 @@ jobs:
           echo "app=$APP"
           if [ -n "$APP" ]; then
             xcrun simctl install "$DEVICE" "$APP" || true
+            # 1) 冷启动到登录页
             xcrun simctl launch "$DEVICE" com.openclaw.mobile || true
-            sleep 8
-            xcrun simctl io "$DEVICE" screenshot artifacts/launch.png || true
+            sleep 6
+            xcrun simctl io "$DEVICE" screenshot artifacts/01-login.png || true
+            xcrun simctl terminate "$DEVICE" com.openclaw.mobile 2>/dev/null || true
+            # 2) 指向本地桩网关，跑通流式对话
+            python3 Scripts/mock-gateway.py 18789 > artifacts/mock-gateway.log 2>&1 &
+            MOCK_PID=$!
+            sleep 1
+            xcrun simctl launch "$DEVICE" com.openclaw.mobile -DemoMode -DemoHost 127.0.0.1 -DemoPort 18789 -DemoToken demo-token -DemoMessage "你好，试运行一下" || true
+            sleep 9
+            xcrun simctl io "$DEVICE" screenshot artifacts/02-chat.png || true
             xcrun simctl spawn "$DEVICE" log show --last 3m --predicate 'process == "OpenClawMobile"' > artifacts/app.log 2>&1 || true
+            kill $MOCK_PID 2>/dev/null || true
           fi
           ls -la artifacts || true
 

@@ -223,6 +223,22 @@ final class AuthController {
         client = newClient
     }
 
+    #if DEBUG
+    /// 调试构建专用：直接采用一个内存会话，不写入钥匙串（CI 截图 / 本地桩网关试运行）
+    func adoptDemoSession(token: String) {
+        session = AuthSession(
+            method: .manualToken,
+            deviceID: "demo-device",
+            sessionToken: nil,
+            refreshToken: nil,
+            gatewayToken: token,
+            expiresAt: nil,
+            updatedAt: Date()
+        )
+        phase = .authenticated
+    }
+    #endif
+
     func signOut() {
         session = nil
         sessionStore.clearSession()

@@ -66,6 +66,12 @@ targets:
             100.69.121.57:
               NSExceptionAllowsInsecureHTTPLoads: true
               NSIncludesSubdomains: false
+            127.0.0.1:
+              NSExceptionAllowsInsecureHTTPLoads: true
+              NSIncludesSubdomains: false
+            localhost:
+              NSExceptionAllowsInsecureHTTPLoads: true
+              NSIncludesSubdomains: false
             100.64.0.0/10:
               NSExceptionAllowsInsecureHTTPLoads: true
               NSIncludesSubdomains: false

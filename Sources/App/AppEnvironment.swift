@@ -54,6 +54,14 @@ final class AppEnvironment {
         guard !didBootstrap else { return }
         didBootstrap = true
 
+        #if DEBUG
+        // 仅调试构建：支持用启动参数指向本地桩网关，便于在无 tailnet 的环境里端到端试运行
+        if let demo = DemoLaunchConfig(arguments: ProcessInfo.processInfo.arguments) {
+            await startDemo(demo)
+            return
+        }
+        #endif
+
         auth.bootstrap(settings: settings)
         syncChat()
 
@@ -187,4 +195,46 @@ final class AppEnvironment {
         auth.signOut()
         syncChat()
     }
+
+    #if DEBUG
+    /// 调试模式：跳过登录，直接连本地桩网关并发一条消息，用于 CI 截图与端到端验证
+    private func startDemo(_ demo: DemoLaunchConfig) async {
+        settings.host = demo.host
+        settings.port = demo.port
+        settings.bridgeBaseURL = ""
+        settings.requireAuthentication = false
+        settings.autoConnectOnLaunch = true
+        connection.apply(settings: settings)
+        auth.adoptDemoSession(token: demo.token)
+        syncChat()
+        await connection.connect(auto: false)
+        DiagnosticLog.shared.info("调试模式：桩网关 \(demo.host):\(demo.port)")
+        if let message = demo.message {
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            chat.send(text: message)
+        }
+    }
+    #endif
 }
+
+#if DEBUG
+/// 解析 `-DemoMode` 等启动参数（仅在 Debug 构建生效）
+struct DemoLaunchConfig {
+    var host = "127.0.0.1"
+    var port = 18789
+    var token = "demo-token"
+    var message: String?
+
+    init?(arguments: [String]) {
+        guard arguments.contains("-DemoMode") else { return nil }
+        func value(after key: String) -> String? {
+            guard let index = arguments.firstIndex(of: key), index + 1 < arguments.count else { return nil }
+            return arguments[index + 1]
+        }
+        host = value(after: "-DemoHost") ?? host
+        port = Int(value(after: "-DemoPort") ?? "") ?? port
+        token = value(after: "-DemoToken") ?? token
+        message = value(after: "-DemoMessage")
+    }
+}
+#endif
