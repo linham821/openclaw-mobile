@@ -51,7 +51,7 @@ final class AuthController {
     /// 启动时决定落地页面：开启鉴权就必须先解锁，即使是已保存的会话
     func bootstrap(settings: AppSettings) {
         requireBiometrics = settings.requireAuthentication
-        let configured = sessionStore.hasStoredSession()
+        let configured = hasConfiguredSignIn
         if settings.requireAuthentication {
             // 不在这里读钥匙串：受生物识别保护的条目会在后台线程外弹验证，
             // 统一交给 autoUnlockIfNeeded 在界面就绪后触发
@@ -67,13 +67,21 @@ final class AuthController {
 
     // MARK: - 设备解锁（Passkey 的兜底）
 
-    /// 本机是否已经登录过（只查存在性，不会触发生物识别）
-    var hasConfiguredSignIn: Bool { sessionStore.hasStoredSession() }
+    /// 本机是否已经登录过。
+    /// 只看本地标记，绝不查钥匙串：受 Face ID 保护的条目在读取时会弹系统验证，
+    /// 而这个属性在 SwiftUI body 里被反复求值，查钥匙串会造成“无限弹 Face ID”。
+    var hasConfiguredSignIn: Bool { UserDefaults.standard.bool(forKey: Self.didSignInKey) }
+
+    private static let didSignInKey = "openclaw.didSignInOnce"
+    private var lastAutoUnlockAt: Date?
 
     /// 启动/回前台时自动唤起一次生物识别，效果等同于屏幕锁：不用手动点按钮
     func autoUnlockIfNeeded(settings: AppSettings) async {
         guard phase == .locked, !didAttemptAutoUnlock, hasConfiguredSignIn else { return }
+        // 兜底节流：任何异常路径都不许短时间内连续弹验证
+        if let last = lastAutoUnlockAt, Date().timeIntervalSince(last) < 15 { return }
         didAttemptAutoUnlock = true
+        lastAutoUnlockAt = Date()
         await unlockWithDevice(settings: settings)
     }
 
@@ -85,12 +93,14 @@ final class AuthController {
             if let stored = sessionStore.loadSession(context: context) {
                 session = stored
                 phase = .authenticated
+                UserDefaults.standard.set(true, forKey: Self.didSignInKey)
                 DiagnosticLog.shared.info("设备解锁成功，恢复已有会话")
                 onAuthenticated?()
             } else {
-                // 没有会话时，设备解锁只能证明机主在场，仍需 Passkey 或令牌建立会话
+                // 会话条目丢了/被系统清空：清掉标记，让用户走一次正常登录
+                UserDefaults.standard.removeObject(forKey: Self.didSignInKey)
                 phase = .locked
-                lastErrorMessage = "尚未建立网关会话，请使用 Passkey 或输入网关令牌"
+                lastErrorMessage = "登录状态已失效，请重新使用 Passkey 或网关令牌登录"
             }
         } catch {
             phase = .locked
@@ -113,8 +123,8 @@ final class AuthController {
             let credential: WebAuthnCredential
             let result: BridgeSession
 
-            if sessionStore.hasStoredSession() {
-                // 已有设备记录，走断言登录
+            if hasConfiguredSignIn {
+                // 已有设备记录，走断言登录（不能查钥匙串，否则会弹 Face ID）
                 challenge = try await bridge.loginOptions(baseURL: baseURL, deviceID: deviceID)
                 credential = try await passkey.assert(challenge: challenge)
                 result = try await bridge.verifyLogin(
@@ -153,6 +163,7 @@ final class AuthController {
             try sessionStore.saveSession(newSession, requireBiometrics: requireBiometrics)
             session = newSession
             phase = .authenticated
+            UserDefaults.standard.set(true, forKey: Self.didSignInKey)
             DiagnosticLog.shared.info("Passkey 登录成功，设备 \(result.deviceId.prefix(8))")
             onAuthenticated?()
         } catch {
@@ -186,6 +197,7 @@ final class AuthController {
             try sessionStore.saveSession(newSession, requireBiometrics: requireBiometrics)
             session = newSession
             phase = .authenticated
+            UserDefaults.standard.set(true, forKey: Self.didSignInKey)
             DiagnosticLog.shared.info("手动令牌验证通过")
             onAuthenticated?()
         } catch {
@@ -267,6 +279,8 @@ final class AuthController {
     func signOut() {
         session = nil
         sessionStore.clearSession()
+        UserDefaults.standard.removeObject(forKey: Self.didSignInKey)
+        didAttemptAutoUnlock = false
         phase = .locked
         DiagnosticLog.shared.info("已退出登录并清除本地会话")
     }

@@ -54,11 +54,6 @@ struct SessionStore {
         return try? JSONDecoder().decode(AuthSession.self, from: data)
     }
 
-    /// 是否已登录过（只查存在性，不触发生物识别）
-    func hasStoredSession() -> Bool {
-        keychain.contains(account: sessionAccount)
-    }
-
     func saveSession(_ session: AuthSession, requireBiometrics: Bool) throws {
         let data = try JSONEncoder().encode(session)
         let protection: KeychainStore.Protection = requireBiometrics ? .biometricCurrentSet : .deviceUnlocked
