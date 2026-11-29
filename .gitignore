@@ -1,0 +1,13 @@
+.DS_Store
+build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+.swiftpm/
+server/bridge/node_modules/
+server/bridge/data/
+lib/
+vendor/
+*.p12.ghconfig/
+downloads/
+.build/

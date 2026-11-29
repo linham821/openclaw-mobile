@@ -1,0 +1,232 @@
+import Foundation
+import Observation
+
+/// 认证编排：Passkey 优先，设备生物识别兜底，手动令牌作为应急通道。
+/// 三条路径最终都落到 `AuthSession`（含网关令牌），并存进 Keychain。
+@MainActor
+@Observable
+final class AuthController {
+    enum Phase: Equatable {
+        case launching
+        case locked
+        case working(String)
+        case authenticated
+    }
+
+    private(set) var phase: Phase = .launching
+    private(set) var session: AuthSession?
+    private(set) var lastErrorMessage: String?
+
+    private let sessionStore: SessionStore
+    private let localUnlock: LocalUnlockService
+    private let passkey: PasskeyService
+    private let bridge: BridgeClient
+    private var client: OpenClawClient
+    private var requireBiometrics: Bool
+
+    init(
+        sessionStore: SessionStore,
+        localUnlock: LocalUnlockService = LocalUnlockService(),
+        passkey: PasskeyService = PasskeyService(),
+        bridge: BridgeClient = BridgeClient(),
+        client: OpenClawClient = OpenClawClient(),
+        requireBiometrics: Bool
+    ) {
+        self.sessionStore = sessionStore
+        self.localUnlock = localUnlock
+        self.passkey = passkey
+        self.bridge = bridge
+        self.client = client
+        self.requireBiometrics = requireBiometrics
+    }
+
+    var gatewayToken: String? { session?.gatewayToken }
+    var hasStoredSession: Bool { session != nil }
+    var deviceID: String { sessionStore.deviceID() }
+
+    /// 启动时决定落地页面：开启鉴权就必须先解锁，即使是已保存的会话
+    func bootstrap(settings: AppSettings) {
+        requireBiometrics = settings.requireAuthentication
+        session = sessionStore.loadSession()
+        if settings.requireAuthentication {
+            phase = .locked
+        } else if session != nil {
+            phase = .authenticated
+        } else {
+            phase = .locked
+        }
+        DiagnosticLog.shared.info("认证初始化：\(session == nil ? "无会话" : "已有会话")，鉴权\(settings.requireAuthentication ? "开启" : "关闭")")
+    }
+
+    // MARK: - 设备解锁（Passkey 的兜底）
+
+    func unlockWithDevice(settings: AppSettings) async {
+        lastErrorMessage = nil
+        phase = .working("正在验证 \(localUnlock.biometryDescription)…")
+        do {
+            try await localUnlock.authenticate(reason: "解锁 OpenClaw 并读取网关访问令牌")
+            if let stored = sessionStore.loadSession() {
+                session = stored
+                phase = .authenticated
+                DiagnosticLog.shared.info("设备解锁成功，恢复已有会话")
+            } else {
+                // 没有会话时，设备解锁只能证明机主在场，仍需 Passkey 或令牌建立会话
+                phase = .locked
+                lastErrorMessage = "尚未建立网关会话，请使用 Passkey 或输入网关令牌"
+            }
+        } catch {
+            phase = .locked
+            lastErrorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            DiagnosticLog.shared.warning("设备解锁失败：\(lastErrorMessage ?? "")")
+        }
+    }
+
+    // MARK: - Passkey
+
+    func signInWithPasskey(settings: AppSettings) async {
+        lastErrorMessage = nil
+        guard !settings.passkeyRelyingPartyID.isEmpty, let baseURL = settings.bridgeURL else {
+            lastErrorMessage = "请先在设置中填写 Passkey 域名（RP ID）与 Bridge 地址"
+            return
+        }
+        phase = .working("正在唤起 Passkey…")
+        do {
+            let challenge: PasskeyChallenge
+            let credential: WebAuthnCredential
+            let result: BridgeSession
+
+            if sessionStore.loadSession() != nil {
+                // 已有设备记录，走断言登录
+                challenge = try await bridge.loginOptions(baseURL: baseURL, deviceID: deviceID)
+                credential = try await passkey.assert(challenge: challenge)
+                result = try await bridge.verifyLogin(
+                    baseURL: baseURL,
+                    challengeID: challenge.challengeId,
+                    credential: credential
+                )
+            } else {
+                challenge = try await bridge.registrationOptions(baseURL: baseURL, deviceName: settings.deviceDisplayName)
+                credential = try await passkey.register(challenge: challenge, deviceName: settings.deviceDisplayName)
+                result = try await bridge.verifyRegistration(
+                    baseURL: baseURL,
+                    challengeID: challenge.challengeId,
+                    deviceName: settings.deviceDisplayName,
+                    credential: credential
+                )
+            }
+
+            let gatewayToken: String
+            if let token = result.gatewayToken, !token.isEmpty {
+                gatewayToken = token
+            } else {
+                let response = try await bridge.gatewayToken(baseURL: baseURL, sessionToken: result.sessionToken)
+                gatewayToken = response.token
+            }
+
+            let newSession = AuthSession(
+                method: .passkey,
+                deviceID: result.deviceId,
+                sessionToken: result.sessionToken,
+                refreshToken: result.refreshToken,
+                gatewayToken: gatewayToken,
+                expiresAt: result.expiresIn.map { Date().addingTimeInterval(TimeInterval($0)) },
+                updatedAt: Date()
+            )
+            try sessionStore.saveSession(newSession, requireBiometrics: requireBiometrics)
+            session = newSession
+            phase = .authenticated
+            DiagnosticLog.shared.info("Passkey 登录成功，设备 \(result.deviceId.prefix(8))")
+        } catch {
+            phase = .locked
+            lastErrorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            DiagnosticLog.shared.error("Passkey 登录失败：\(lastErrorMessage ?? "")")
+        }
+    }
+
+    // MARK: - 手动令牌
+
+    func signInWithToken(_ token: String, settings: AppSettings) async {
+        lastErrorMessage = nil
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            lastErrorMessage = "令牌不能为空"
+            return
+        }
+        phase = .working("正在验证令牌…")
+        do {
+            _ = try await client.listAgentTargets(settings: settings, token: trimmed)
+            let newSession = AuthSession(
+                method: .manualToken,
+                deviceID: deviceID,
+                sessionToken: nil,
+                refreshToken: nil,
+                gatewayToken: trimmed,
+                expiresAt: nil,
+                updatedAt: Date()
+            )
+            try sessionStore.saveSession(newSession, requireBiometrics: requireBiometrics)
+            session = newSession
+            phase = .authenticated
+            DiagnosticLog.shared.info("手动令牌验证通过")
+        } catch {
+            phase = .locked
+            lastErrorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            DiagnosticLog.shared.error("令牌验证失败：\(lastErrorMessage ?? "")")
+        }
+    }
+
+    // MARK: - 会话维护
+
+    /// 令牌即将过期时用 refreshToken 续期；失败则要求重新登录
+    func refreshSessionIfNeeded(settings: AppSettings) async {
+        guard let current = session, current.method == .passkey, current.needsRefresh,
+              let refreshToken = current.refreshToken, let baseURL = settings.bridgeURL else { return }
+        do {
+            let refreshed = try await bridge.refresh(baseURL: baseURL, refreshToken: refreshToken)
+            let gatewayToken = try await bridge
+                .gatewayToken(baseURL: baseURL, sessionToken: refreshed.sessionToken)
+                .token
+            let updated = AuthSession(
+                method: .passkey,
+                deviceID: refreshed.deviceId,
+                sessionToken: refreshed.sessionToken,
+                refreshToken: refreshed.refreshToken ?? refreshToken,
+                gatewayToken: gatewayToken,
+                expiresAt: refreshed.expiresIn.map { Date().addingTimeInterval(TimeInterval($0)) },
+                updatedAt: Date()
+            )
+            try sessionStore.saveSession(updated, requireBiometrics: requireBiometrics)
+            session = updated
+            DiagnosticLog.shared.info("会话续期成功")
+        } catch {
+            DiagnosticLog.shared.warning("会话续期失败，需重新登录")
+            phase = .locked
+            lastErrorMessage = "会话已过期，请重新登录"
+        }
+    }
+
+    func lock() {
+        session = nil
+        phase = .locked
+    }
+
+    /// 设置里切换了「启动鉴权」后同步存储策略
+    func updateAuthenticationRequirement(_ required: Bool) {
+        requireBiometrics = required
+        if let current = session {
+            try? sessionStore.saveSession(current, requireBiometrics: required)
+        }
+    }
+
+    /// 连接驱动切换后，令牌校验需使用新的 URLSession
+    func updateClient(_ newClient: OpenClawClient) {
+        client = newClient
+    }
+
+    func signOut() {
+        session = nil
+        sessionStore.clearSession()
+        phase = .locked
+        DiagnosticLog.shared.info("已退出登录并清除本地会话")
+    }
+}

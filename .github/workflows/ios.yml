@@ -1,0 +1,103 @@
+name: iOS CI
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ios-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test-run:
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      SCHEME: OpenClawMobile
+      PROJECT: OpenClawMobile.xcodeproj
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 环境信息
+        run: |
+          xcodebuild -version
+          xcrun simctl list runtimes | tail -5
+
+      - name: 编译（模拟器，免签名）
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project "$PROJECT" -scheme "$SCHEME" \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            | tee build.log | tail -n 120
+
+      - name: 选择模拟器
+        id: sim
+        run: |
+          DEVICE=$(python3 - <<'PY'
+import json, subprocess
+data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
+candidates = []
+for runtime, devices in data["devices"].items():
+    if "iOS" not in runtime:
+        continue
+    for d in devices:
+        if d["name"].startswith("iPhone"):
+            candidates.append((runtime, d["udid"], d["name"]))
+candidates.sort()
+print(candidates[-1][1] if candidates else "")
+PY
+)
+          if [ -z "$DEVICE" ]; then echo "没有可用 iPhone 模拟器" >&2; exit 1; fi
+          echo "device=$DEVICE" >> "$GITHUB_OUTPUT"
+          echo "使用模拟器：$DEVICE"
+
+      - name: 单元测试
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project "$PROJECT" -scheme "$SCHEME" \
+            -destination "id=${{ steps.sim.outputs.device }}" \
+            -derivedDataPath build \
+            -resultBundlePath TestResults.xcresult \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            | tee test.log | tail -n 150
+
+      - name: 启动 App 并截图
+        if: always()
+        run: |
+          DEVICE="${{ steps.sim.outputs.device }}"
+          xcrun simctl boot "$DEVICE" 2>/dev/null || true
+          xcrun simctl bootstatus "$DEVICE" -b || true
+          APP=$(find build/Build/Products -maxdepth 2 -name "OpenClawMobile.app" | head -1)
+          echo "app=$APP"
+          mkdir -p artifacts
+          if [ -n "$APP" ]; then
+            xcrun simctl install "$DEVICE" "$APP" || true
+            xcrun simctl launch "$DEVICE" com.openclaw.mobile || true
+            sleep 8
+            xcrun simctl io "$DEVICE" screenshot artifacts/launch.png || true
+            xcrun simctl spawn "$DEVICE" log show --last 3m --predicate 'process == "OpenClawMobile"' > artifacts/app.log 2>&1 || true
+          fi
+          ls -la artifacts || true
+
+      - name: 上传产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-ci-artifacts
+          path: |
+            artifacts/**
+            build.log
+            test.log
+            TestResults.xcresult
+          if-no-files-found: warn
+
+      - name: 失败摘要
+        if: failure()
+        run: |
+          echo "### 编译/测试失败" >> "$GITHUB_STEP_SUMMARY"
+          grep -E "error:" build.log test.log 2>/dev/null | head -60 >> "$GITHUB_STEP_SUMMARY" || true
