@@ -27,14 +27,14 @@ final class AuthController {
     init(
         sessionStore: SessionStore,
         localUnlock: LocalUnlockService = LocalUnlockService(),
-        passkey: PasskeyService = PasskeyService(),
+        passkey: PasskeyService? = nil,
         bridge: BridgeClient = BridgeClient(),
         client: OpenClawClient = OpenClawClient(),
         requireBiometrics: Bool
     ) {
         self.sessionStore = sessionStore
         self.localUnlock = localUnlock
-        self.passkey = passkey
+        self.passkey = passkey ?? PasskeyService()
         self.bridge = bridge
         self.client = client
         self.requireBiometrics = requireBiometrics
