@@ -1,4 +1,5 @@
 import Foundation
+import LocalAuthentication
 
 /// 登录后的会话：Passkey 设备会话 + 换来的网关令牌。
 /// 注意：网关 Bearer Token 等价于 operator 权限，绝不能写日志或明文落盘。
@@ -48,9 +49,14 @@ struct SessionStore {
         self.keychain = keychain
     }
 
-    func loadSession() -> AuthSession? {
-        guard let data = keychain.read(account: sessionAccount) else { return nil }
+    func loadSession(context: LAContext? = nil) -> AuthSession? {
+        guard let data = keychain.read(account: sessionAccount, context: context) else { return nil }
         return try? JSONDecoder().decode(AuthSession.self, from: data)
+    }
+
+    /// 是否已登录过（只查存在性，不触发生物识别）
+    func hasStoredSession() -> Bool {
+        keychain.contains(account: sessionAccount)
     }
 
     func saveSession(_ session: AuthSession, requireBiometrics: Bool) throws {

@@ -112,9 +112,10 @@ final class ConnectionController {
             return
         }
 
-        // 内嵌模式在激活时才生成带 SOCKS5 代理的会话，必须换用新会话再探测
+        // 内嵌模式在激活时才生成带 SOCKS5 代理的会话，必须换用新会话再探测；
+        // tailnet 刚起来时路由/DERP 可能还没收敛，多给几次退避重试，避免“刚连上就报失败”
         rebuildProbe()
-        await probeWithRetry(maxAttempts: 3)
+        await probeWithRetry(maxAttempts: 5)
 
         if status.isActive {
             connectedAt = Date()
@@ -161,13 +162,19 @@ final class ConnectionController {
     /// 回到前台时调用：网络路径可能已变化，重新探测；必要时整体重建内嵌节点
     func handleForeground() async {
         if status.isActive {
-            await refreshProbe()
-            if case .failed = status {
-                retryTask?.cancel()
-                retryTask = nil
-                DiagnosticLog.shared.warning("前台恢复后网关不可达，重建 tailnet 传输")
-                await restartTransport()
+            // 单次失败可能只是 DERP 切换/丢包，连续两次失败才认定为真的断了
+            var result = await probe.probe(settings: settings)
+            if !result.reachable {
+                try? await Task.sleep(nanoseconds: 900_000_000)
+                result = await probe.probe(settings: settings)
             }
+            lastProbe = result
+            if result.reachable { return }
+            retryTask?.cancel()
+            retryTask = nil
+            status = .failed(result.detail ?? "连接中断")
+            DiagnosticLog.shared.warning("前台恢复后网关仍不可达，重建 tailnet 传输")
+            await restartTransport()
         } else if settings.autoConnectOnLaunch || status.needsLogin {
             await connect(auto: true)
         }
@@ -195,13 +202,12 @@ final class ConnectionController {
         onLoginRequired?(url)
     }
 
-    /// 网页登录完成（节点变 Running）后自动重探网关
+    /// 网页登录完成 / 节点恢复 Running 后自动重探网关
     func handleTailnetReady() async {
-        guard !status.isActive else { return }
         DiagnosticLog.shared.info("Tailscale 节点已就绪，重新探测网关")
         status = .activating
         rebuildProbe()
-        await probeWithRetry(maxAttempts: 2)
+        await probeWithRetry(maxAttempts: 3)
         if status.isActive {
             connectedAt = Date()
             loginURL = nil
@@ -254,7 +260,7 @@ final class ConnectionController {
             }
             status = .failed(result.detail ?? "网关不可达")
             if attempt < maxAttempts {
-                let delay = RetryPolicy.default.delay(forAttempt: attempt)
+                let delay = RetryPolicy.aggressive.delay(forAttempt: attempt)
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             }
         }

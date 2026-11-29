@@ -34,7 +34,10 @@ final class LocalUnlockService {
         return context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error)
     }
 
-    func authenticate(reason: String) async throws {
+    /// 验证机主在场，并把验证过的 LAContext 交回去，
+    /// 供钥匙串读取复用（避免受生物识别保护的条目再弹一次系统验证）
+    @discardableResult
+    func authenticate(reason: String) async throws -> LAContext {
         let context = LAContext()
         context.localizedCancelTitle = "取消"
         var error: NSError?
@@ -43,6 +46,7 @@ final class LocalUnlockService {
         }
         do {
             try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
+            return context
         } catch {
             throw LocalUnlockError.failed(error.localizedDescription)
         }

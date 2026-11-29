@@ -23,6 +23,10 @@ final class AuthController {
     private let bridge: BridgeClient
     private var client: OpenClawClient
     private var requireBiometrics: Bool
+    private var didAttemptAutoUnlock = false
+
+    /// 登录成功后通知上层（刷新 client、重建聊天上下文）
+    var onAuthenticated: (() -> Void)?
 
     init(
         sessionStore: SessionStore,
@@ -47,28 +51,42 @@ final class AuthController {
     /// 启动时决定落地页面：开启鉴权就必须先解锁，即使是已保存的会话
     func bootstrap(settings: AppSettings) {
         requireBiometrics = settings.requireAuthentication
-        session = sessionStore.loadSession()
+        let configured = sessionStore.hasStoredSession()
         if settings.requireAuthentication {
+            // 不在这里读钥匙串：受生物识别保护的条目会在后台线程外弹验证，
+            // 统一交给 autoUnlockIfNeeded 在界面就绪后触发
             phase = .locked
-        } else if session != nil {
+        } else if configured, let stored = sessionStore.loadSession() {
+            session = stored
             phase = .authenticated
         } else {
             phase = .locked
         }
-        DiagnosticLog.shared.info("认证初始化：\(session == nil ? "无会话" : "已有会话")，鉴权\(settings.requireAuthentication ? "开启" : "关闭")")
+        DiagnosticLog.shared.info("认证初始化：\(configured ? "已登录过" : "尚未登录")，鉴权\(settings.requireAuthentication ? "开启" : "关闭")")
     }
 
     // MARK: - 设备解锁（Passkey 的兜底）
+
+    /// 本机是否已经登录过（只查存在性，不会触发生物识别）
+    var hasConfiguredSignIn: Bool { sessionStore.hasStoredSession() }
+
+    /// 启动/回前台时自动唤起一次生物识别，效果等同于屏幕锁：不用手动点按钮
+    func autoUnlockIfNeeded(settings: AppSettings) async {
+        guard phase == .locked, !didAttemptAutoUnlock, hasConfiguredSignIn else { return }
+        didAttemptAutoUnlock = true
+        await unlockWithDevice(settings: settings)
+    }
 
     func unlockWithDevice(settings: AppSettings) async {
         lastErrorMessage = nil
         phase = .working("正在验证 \(localUnlock.biometryDescription)…")
         do {
-            try await localUnlock.authenticate(reason: "解锁 OpenClaw 并读取网关访问令牌")
-            if let stored = sessionStore.loadSession() {
+            let context = try await localUnlock.authenticate(reason: "解锁 OpenClaw 并读取网关访问令牌")
+            if let stored = sessionStore.loadSession(context: context) {
                 session = stored
                 phase = .authenticated
                 DiagnosticLog.shared.info("设备解锁成功，恢复已有会话")
+                onAuthenticated?()
             } else {
                 // 没有会话时，设备解锁只能证明机主在场，仍需 Passkey 或令牌建立会话
                 phase = .locked
@@ -95,7 +113,7 @@ final class AuthController {
             let credential: WebAuthnCredential
             let result: BridgeSession
 
-            if sessionStore.loadSession() != nil {
+            if sessionStore.hasStoredSession() {
                 // 已有设备记录，走断言登录
                 challenge = try await bridge.loginOptions(baseURL: baseURL, deviceID: deviceID)
                 credential = try await passkey.assert(challenge: challenge)
@@ -136,6 +154,7 @@ final class AuthController {
             session = newSession
             phase = .authenticated
             DiagnosticLog.shared.info("Passkey 登录成功，设备 \(result.deviceId.prefix(8))")
+            onAuthenticated?()
         } catch {
             phase = .locked
             lastErrorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
@@ -168,6 +187,7 @@ final class AuthController {
             session = newSession
             phase = .authenticated
             DiagnosticLog.shared.info("手动令牌验证通过")
+            onAuthenticated?()
         } catch {
             phase = .locked
             lastErrorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
@@ -208,6 +228,11 @@ final class AuthController {
     func lock() {
         session = nil
         phase = .locked
+    }
+
+    /// 退到后台时重置一次性标记：下次回到前台再自动认证一次（像屏幕锁一样）
+    func resetAutoUnlockAttempt() {
+        didAttemptAutoUnlock = false
     }
 
     /// 设置里切换了「启动鉴权」后同步存储策略

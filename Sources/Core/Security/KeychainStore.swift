@@ -1,4 +1,5 @@
 import Foundation
+import LocalAuthentication
 import Security
 
 /// Keychain 封装：默认使用「仅本设备、解锁后可读」，
@@ -73,14 +74,31 @@ struct KeychainStore {
         }
     }
 
-    func read(account: String) -> Data? {
+    /// 只检查条目是否存在，不读内容；对受生物识别保护的条目也不会弹验证
+    func contains(account: String) -> Bool {
         let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        return SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess
+    }
+
+    /// 读取内容。传入已验证的 LAContext 可让受生物识别保护的条目直接放行，不再二次弹窗。
+    func read(account: String, context: LAContext? = nil) -> Data? {
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
+        if let context {
+            query[kSecUseAuthenticationContext as String] = context
+        }
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         guard status == errSecSuccess else { return nil }

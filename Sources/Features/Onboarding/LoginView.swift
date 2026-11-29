@@ -51,27 +51,42 @@ struct LoginView: View {
                                     .foregroundStyle(.secondary)
                             }
                             .padding(.vertical, Theme.Spacing.sm)
-                        } else {
+                        } else if env.auth.hasConfiguredSignIn {
+                            // 已经登录过一次：只需解锁，点一下就会弹 Face ID（启动时也会自动弹）
+                            PrimaryActionButton(title: "使用 \(LocalUnlockService().biometryDescription) 解锁", icon: "faceid") {
+                                Task { await env.auth.unlockWithDevice(settings: env.settings) }
+                            }
+
                             if passkeyReady {
-                                PrimaryActionButton(title: "使用 Passkey 继续", icon: "person.badge.key.fill") {
+                                Button {
                                     Task { await env.auth.signInWithPasskey(settings: env.settings) }
+                                } label: {
+                                    secondaryLabel("改用 Passkey 重新登录")
                                 }
-                            } else {
-                                PrimaryActionButton(title: "使用 \(LocalUnlockService().biometryDescription) 解锁", icon: "faceid") {
-                                    Task { await env.auth.unlockWithDevice(settings: env.settings) }
-                                }
+                                .buttonStyle(.plain)
                             }
 
                             Button {
                                 showTokenSheet = true
                             } label: {
-                                Text("使用网关令牌登录")
-                                    .font(.subheadline.weight(.medium))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 13)
-                                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous))
+                                secondaryLabel("使用网关令牌登录")
                             }
                             .buttonStyle(.plain)
+                        } else if passkeyReady {
+                            PrimaryActionButton(title: "使用 Passkey 完成首次设置", icon: "person.badge.key.fill") {
+                                Task { await env.auth.signInWithPasskey(settings: env.settings) }
+                            }
+
+                            Button {
+                                showTokenSheet = true
+                            } label: {
+                                secondaryLabel("使用网关令牌登录")
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            PrimaryActionButton(title: "输入网关令牌完成首次设置", icon: "key.fill") {
+                                showTokenSheet = true
+                            }
                         }
                     }
                     .padding(.horizontal, Theme.Spacing.lg)
@@ -86,13 +101,13 @@ struct LoginView: View {
                             .padding(.horizontal, Theme.Spacing.lg)
                     }
 
-                    if !passkeyReady {
-                        Text("提示：在「设置 → 认证」填入 Passkey 域名（RP ID）与 Bridge 地址后，即可使用无密码登录。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, Theme.Spacing.lg)
-                    }
+                    Text(env.auth.hasConfiguredSignIn
+                         ? "已保存登录状态：每次打开只需通过 \(LocalUnlockService().biometryDescription)，验证通过即进入主界面。"
+                         : "首次使用需要设置一次：用 Passkey 或网关令牌完成登录。设置完成后，之后打开应用会自动要求 \(LocalUnlockService().biometryDescription)，无需再手动登录。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, Theme.Spacing.lg)
 
                     Spacer(minLength: 20)
 
@@ -111,6 +126,18 @@ struct LoginView: View {
             tokenSheet
                 .presentationDetents([.height(300)])
         }
+        .task {
+            // 兜底：即使 bootstrap 没来得及触发，锁屏出现时也自动认证一次
+            await env.auth.autoUnlockIfNeeded(settings: env.settings)
+        }
+    }
+
+    private func secondaryLabel(_ title: String) -> some View {
+        Text(title)
+            .font(.subheadline.weight(.medium))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 13)
+            .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous))
     }
 
     private var background: some View {

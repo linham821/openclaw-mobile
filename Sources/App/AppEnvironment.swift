@@ -48,6 +48,10 @@ final class AppEnvironment {
         self.chat.onAuthenticationExpired = { [weak self] in
             self?.auth.lock()
         }
+        // 登录/解锁成功后把最新会话同步给聊天层（自动 Face ID 解锁也走这里）
+        self.auth.onAuthenticated = { [weak self] in
+            self?.syncChat()
+        }
         // 内嵌节点需要网页登录：启动/连接过程中自动弹出登录页（同一时间只弹一次）
         self.connection.onLoginRequired = { [weak self] url in
             guard let self, self.tailnetLoginRequest == nil else { return }
@@ -76,6 +80,9 @@ final class AppEnvironment {
         auth.bootstrap(settings: settings)
         syncChat()
 
+        // 已经登录过一次的设备：启动即自动唤起 Face ID / 指纹，不用手动点按钮
+        await auth.autoUnlockIfNeeded(settings: settings)
+
         BackgroundRefreshCoordinator.shared.register { [weak self] in
             await self?.performBackgroundWork()
         }
@@ -98,10 +105,15 @@ final class AppEnvironment {
         case .active:
             await auth.refreshSessionIfNeeded(settings: settings)
             syncChat()
+            if auth.phase == .locked {
+                // 从后台回来也要重新认证一次（等同屏幕锁）
+                await auth.autoUnlockIfNeeded(settings: settings)
+            }
             if auth.phase == .authenticated {
                 await connection.handleForeground()
             }
         case .background:
+            auth.resetAutoUnlockAttempt()
             if settings.backgroundKeepAlive {
                 BackgroundRefreshCoordinator.shared.schedule()
             }

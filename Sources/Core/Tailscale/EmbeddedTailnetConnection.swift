@@ -82,7 +82,12 @@ final class EmbeddedTailnetConnection: TailnetConnection {
 
     func activate() async throws {
         #if OPENCLAW_EMBEDDED_TAILSCALE
-        if isSessionReady { return }
+        if isSessionReady {
+            // 有代理会话不代表节点还活着（进程被挂起/系统回收后会话会僵死），必须核对后端状态
+            if await isNodeRunning { return }
+            DiagnosticLog.shared.warning("内嵌 tailnet 会话存在但节点不在 Running，重建节点")
+            await teardownNode()
+        }
 
         let host = self.host ?? TailscaleNodeHost()
         self.host = host
@@ -143,18 +148,7 @@ final class EmbeddedTailnetConnection: TailnetConnection {
     /// 节点身份已落在状态目录里，重建后通常秒级恢复 Running。
     func restart() async throws {
         #if OPENCLAW_EMBEDDED_TAILSCALE
-        monitorTask?.cancel()
-        monitorTask = nil
-        if let host {
-            await host.stop()
-        }
-        host = nil
-        stateLock.lock()
-        storedSession?.invalidateAndCancel()
-        storedSession = nil
-        storedLoginURL = nil
-        stateLock.unlock()
-        setDetail(nil)
+        await teardownNode()
         try await activate()
         #else
         throw TailnetError.driverUnavailable("当前构建未链接 libtailscale")
@@ -163,10 +157,48 @@ final class EmbeddedTailnetConnection: TailnetConnection {
 
     // MARK: - 内部
 
+    /// 节点是否真的处于 Running（而不是只有一个僵死的代理会话）
+    private var isNodeRunning: Bool {
+        get async {
+            #if OPENCLAW_EMBEDDED_TAILSCALE
+            guard let host, let snapshot = await host.snapshot() else { return false }
+            return snapshot.backendState == "Running"
+            #else
+            return false
+            #endif
+        }
+    }
+
+    /// 关闭节点、作废代理会话，恢复到「未激活」
+    private func teardownNode() async {
+        #if OPENCLAW_EMBEDDED_TAILSCALE
+        monitorTask?.cancel()
+        monitorTask = nil
+        if let host {
+            await host.stop()
+        }
+        host = nil
+        #endif
+        stateLock.lock()
+        storedSession?.invalidateAndCancel()
+        storedSession = nil
+        storedLoginURL = nil
+        stateLock.unlock()
+        setDetail(nil)
+    }
+
     private var isSessionReady: Bool {
         stateLock.lock()
         defer { stateLock.unlock() }
         return storedSession != nil
+    }
+
+    /// 节点掉线时作废代理会话，避免继续往僵死的 loopback 发请求
+    private func invalidateSession() {
+        stateLock.lock()
+        storedSession?.invalidateAndCancel()
+        storedSession = nil
+        stateLock.unlock()
     }
 
     private func setDetail(_ value: String?) {
@@ -245,7 +277,15 @@ final class EmbeddedTailnetConnection: TailnetConnection {
                     continue
                 }
 
-                guard snapshot.backendState == "Running" else { continue }
+                guard snapshot.backendState == "Running" else {
+                    // 节点掉线：作废当前代理会话，等恢复后重建（否则会一直用僵死的 loopback）
+                    if announcedReady {
+                        announcedReady = false
+                        self.invalidateSession()
+                        DiagnosticLog.shared.warning("内嵌 tailnet 节点离开 Running（\(snapshot.backendState)），等待恢复")
+                    }
+                    continue
+                }
                 self.setLoginURL(nil)
                 guard !announcedReady else { continue }
                 if !self.isSessionReady {
