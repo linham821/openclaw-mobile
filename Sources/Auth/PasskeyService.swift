@@ -42,12 +42,8 @@ final class PasskeyService: NSObject {
             name: challenge.userName ?? deviceName,
             userID: userID
         )
-        if let excluded = challenge.excludeCredentials {
-            request.excludeCredentials = excluded.compactMap { descriptor in
-                guard let data = Base64URL.decode(descriptor.id) else { return nil }
-                return ASAuthorizationPlatformPublicKeyCredentialDescriptor(credentialID: data)
-            }
-        }
+        // 平台凭证注册请求不暴露 excludeCredentials（该能力仅安全密钥请求提供），
+// 重复注册由 Bridge 侧的 deviceId/credential 记录兜底。
 
         let authorization = try await perform(request)
         guard let registration = authorization.credential as? ASAuthorizationPlatformPublicKeyCredentialRegistration else {
