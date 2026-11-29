@@ -22,9 +22,10 @@ final class ConnectionController {
     private var isMonitoring = false
 
     init(settings: AppSettings, kind: TailnetKind) {
+        let connection = TailnetConnectionFactory.make(kind: kind)
         self.settings = settings
         self.kind = kind
-        self.connection = TailnetConnectionFactory.make(kind: kind)
+        self.connection = connection
         self.probe = ReachabilityProbe(session: connection.urlSession)
     }
 
