@@ -42,7 +42,7 @@
 │                                                                 │
 │  TailnetConnection（协议）                                        │
 │  ├─ SystemTunnelConnection   → 依赖系统 Tailscale App 的隧道      │
-│  └─ EmbeddedTailnetConnection→ libtailscale(C) + 本地 HTTP 代理   │
+│  └─ EmbeddedTailnetConnection→ libtailscale(C) + loopback SOCKS5 │
 └───────────────┬───────────────────────────────┬────────────────┘
                 │ WireGuard（Tailscale 加密）    │
         ┌───────▼────────┐              ┌───────▼───────────┐
@@ -218,7 +218,6 @@ ChatStore.send(text)
 | Passkey 私钥 | Secure Enclave | 系统托管，App 无法导出 |
 | 网关 Bearer Token | Keychain | `kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly` + `.biometryCurrentSet`（更换面容/指纹即失效） |
 | Bridge 会话 / refreshToken | Keychain（同 `AuthSession` 编码） | 同上 |
-| tailnet authkey | Keychain | `AfterFirstUnlockThisDeviceOnly` |
 | 聊天记录 | 沙盒 Application Support | iOS 数据保护（默认 Complete Until First User Auth） |
 | 诊断日志 | 内存环形缓冲（200 条） | 不记录令牌与正文 |
 
@@ -250,40 +249,63 @@ ChatStore.send(text)
 
 ### 7.1 两条通道
 
-| | 系统 Tailscale App（默认） | 内嵌 libtailscale |
+| | 系统 Tailscale App（默认回退） | 内嵌 libtailscale |
 | --- | --- | --- |
 | 原理 | 系统已建立 NE 隧道，100.x 由系统路由 | `tsnet` userspace 节点，App 自己就是 tailnet 成员 |
-| 前置 | iPhone 安装 Tailscale 并登录同一 tailnet | 链接 `libtailscale.a` + `-D OPENCLAW_EMBEDDED_TAILSCALE` + authkey |
-| 后台 | Tailscale 自己的 VPN 配置保活 | App 被挂起后连接停摆，回前台重启 |
+| 前置 | iPhone 安装 Tailscale 并登录同一 tailnet | 链接 `libtailscale_ios.a` + `-D OPENCLAW_EMBEDDED_TAILSCALE`，首次用网页登录 |
+| 覆盖范围 | 整个系统的流量 | **应用内全部 URLSession 流量**都走 tailnet |
+| 后台 | Tailscale 自己的 VPN 配置保活 | App 被挂起后连接停摆，回前台重建节点 |
 | 上架 | 无额外权限 | 无 Network Extension 权限，但需说明 VPN 用途 |
 
 运行时自动选择：`EmbeddedTailnetConnection.isLinked` 为真则内嵌，否则回退系统隧道；设置页可手动切换（不可用时禁用并给出原因）。
 
 ### 7.2 内嵌实现细节
 
-`libtailscale` 提供 C API（`tailscale.h`）：`tailscale_new / set_dir / set_hostname / set_authkey / up / dial / getips / close / errmsg`。
-Swift 通过 `@_silgen_name` 直接绑定符号，避免引入 bridging header。
+`libtailscale` 提供 C API（`tailscale.h`），Swift 通过 `@_silgen_name` 直接绑定符号，避免 bridging header：
 
-URLSession 无法使用 fd，因此在 App 内起一个 **仅监听 127.0.0.1 的 HTTP 转发代理**：
+| 阶段 | 调用 | 说明 |
+| --- | --- | --- |
+| 启动 | `tailscale_new` → `set_dir` / `set_hostname` / `set_logfd` → `tailscale_start` | `start` 非阻塞，立即返回 |
+| 登录 | `tailscale_status_json` 轮询 `AuthURL` | 走 tsnet 内存 LocalAPI，进程挂起后仍可读 |
+| 就绪 | `BackendState == "Running"` → `tailscale_loopback` | 拿到 `127.0.0.1:<port>` 与 32 字节 SOCKS5 凭据 |
+| 全流量 | `URLSessionConfiguration.proxyConfigurations` | SOCKS5 用户名固定 `tsnet`，密码为 loopback 凭据 |
 
 ```
-URLSession(connectionProxyDictionary: 127.0.0.1:<port>)
-   → 解析请求头（绝对 URI / CONNECT）
-   → tailscale_dial("tcp", "100.69.121.57:18789")
-   → 请求头改写为 origin-form，强制 Connection: close
-   → 双向 splice（DispatchSourceRead + Network.framework）
+tailscale_start ──轮询 status_json──► NeedsLogin ─► AuthURL ─► SFSafariViewController 网页登录
+                                   └► Running ─► tailscale_loopback ─► URLSession(SOCKS5) ─► 100.69.121.57:18789
 ```
 
-选择「短连接 + 全量转发」而不是完整 HTTP 代理，是为了在保证正确性的前提下把状态机压到最小；
-SSE 场景下客户端在收到 `[DONE]` 后主动取消，socket 自然关闭。
+要点：
+
+- 登录是**交互式网页**流程，不需要 authkey；登录状态落在 `Application Support/tailnet-state`，之后冷启动自动恢复。
+- `tailscale_status_json` 特意不用 loopback HTTP `/status`：iOS 挂起后 loopback 监听可能被系统回收，而内存 LocalAPI 不会。
+- 一旦出现「前台恢复后探测失败」，控制器会 `restart()` 整个节点（身份已持久化，约 1 秒恢复），并重建 URLSession 与探针。
+- 状态目录必须持久化，否则每次冷启动都会重新登录。
 
 ### 7.3 稳定性策略
 
-1. 启动后 3 次退避探测，失败进入指数退避重连（0.4s→12s，上限 6 次）。
-2. `NWPathMonitor` 监听路径变化，网络恢复或切换时自动重连。
-3. 回前台立即探测，避免依赖后台定时。
-4. 后台任务只做体检与会话续期，不发起长请求。
-5. 每次请求带超时（连接 120s、资源 600s），SSE 断流由上层状态机收尾。
+1. 启动后 3 次退避探测，失败进入指数退避重连（0.4s→12s，上限 6 次）；「需网页登录」不进入自动重试，等用户完成授权。
+2. 登录完成后由节点监视任务回调 `onReady`，自动重探网关，无需用户手动刷新。
+3. `NWPathMonitor` 监听路径变化，网络恢复或切换时自动重连。
+4. 回前台立即探测；探测失败则重建内嵌节点（应对 loopback 被系统回收）。
+5. 后台任务只做体检与会话续期，不发起长请求。
+6. 每次请求带超时（连接 120s、资源 600s），SSE 断流由上层状态机收尾。
+
+### 7.4 分发
+
+| 产物 | 工作流 | 说明 |
+| --- | --- | --- |
+| 未签名 IPA（系统隧道） | `.github/workflows/ios.yml` → `device-ipa` | 自签重签名安装 |
+| 未签名 IPA（内嵌 Tailscale） | `.github/workflows/embedded.yml` | 自动 `make c-archive-ios` 后编译并链接 |
+| TestFlight | `.github/workflows/testflight.yml` | 需要 7 个 Secrets（见文件头注释），archive → export → `altool --upload-app` |
+
+内嵌构建的三项关键编译设置（工作流已内置）：
+
+```
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = OPENCLAW_EMBEDDED_TAILSCALE
+LIBRARY_SEARCH_PATHS = <repo>/vendor/libtailscale
+OTHER_LDFLAGS = -ltailscale_ios -lresolv -Wl,-no_compact_unwind
+```
 
 ---
 
@@ -369,7 +391,7 @@ tailscale serve --bg --https=443 http://127.0.0.1:18790
 ## 11. 已知限制与后续路线
 
 1. **真机 Passkey** 需要 Apple Developer 账号、`webcredentials` 关联域与 HTTPS 域名，当前代码已实现完整流程，待真机验收。
-2. **内嵌 Tailscale** 需 Go 工具链构建静态库；未构建时自动走系统隧道。iOS 挂起后连接需要前台恢复。
+2. **内嵌 Tailscale** 需 Go 工具链构建 `libtailscale_ios.a`（CI 已自动化）；未构建时自动走系统隧道。iOS 挂起后 loopback 可能被回收，回前台会重建节点。
 3. **单会话模型**：当前保留一条会话并持久化；多会话/分支（fork）可基于 `ChatPersistence` 扩展为列表。
 4. **无语音**：网关支持 Talk/WebRTC，可作为下一阶段能力。
 5. **App 图标** 为占位（`Assets.xcassets/AppIcon` 空槽），发布前需补齐 1024px 图。

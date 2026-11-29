@@ -3,7 +3,7 @@
 通过 Tailscale 内网直连 Mac 上 OpenClaw 网关的原生 iPhone 客户端：流式聊天、文件上传、参数配置、Passkey 无密码登录。
 
 - 语言 / UI：Swift 5.9、SwiftUI（iOS 17+）
-- 传输：Tailscale（系统隧道或内嵌 libtailscale）+ HTTP/SSE
+- 传输：Tailscale（内嵌 libtailscale，应用内全流量走 tailnet；可回退系统隧道）+ HTTP/SSE
 - 认证：Passkey（WebAuthn / Secure Enclave）+ Keychain；兜底为 Face ID / 设备密码
 - 伴生服务：`server/bridge`（Node.js），负责 WebAuthn 校验、网关令牌下发、文件中转
 
@@ -59,7 +59,8 @@ OpenClawMobile/
 
 ## 说明与限制
 
-- 内嵌 Tailscale 需要 Go 工具链构建 `libtailscale.a` 并打开编译标志，未打开时自动使用系统 Tailscale App 隧道。
+- 内嵌 Tailscale：链接 `libtailscale_ios.a` 并打开 `OPENCLAW_EMBEDDED_TAILSCALE` 后，App 进程内跑 tsnet 节点，所有 URLSession 请求经 loopback SOCKS5 走出 tailnet；首次启动会自动弹出 Tailscale 网页登录，登录态持久化在本机，不需要 authkey。未链接时自动回退系统 Tailscale App 隧道。
+- 真机包与 TestFlight：`.github/workflows/embedded.yml`（内嵌版未签名 IPA）、`.github/workflows/testflight.yml`（签名 + 上传，需 7 个 Secrets）。
 - iOS 不允许第三方应用在后台长期维持隧道；后台仅做系统调度的低频体检（BGAppRefreshTask）。
 - 修改网关地址到新的 IP 后，需要在 `project.yml` 的 `NSExceptionDomains` 中补充该 IP（iOS 17+ 的 ATS 规则）。
 - 网关 Token 等价于 operator 权限，请勿写入日志或分享截图。
