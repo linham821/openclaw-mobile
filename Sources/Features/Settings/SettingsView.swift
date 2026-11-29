@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 设置面板：连接 / 认证 / Tailscale / 模型参数 / 诊断
 struct SettingsView: View {
@@ -6,7 +7,6 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var draft: AppSettings = AppSettings()
-    @State private var tailnetAuthKey: String = ""
     @State private var showTokenReset = false
 
     var body: some View {
@@ -28,10 +28,6 @@ struct SettingsView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
                         env.apply(settings: draft)
-                        if !tailnetAuthKey.isEmpty {
-                            try? SessionStore().saveTailnetAuthKey(tailnetAuthKey)
-                            tailnetAuthKey = ""
-                        }
                         dismiss()
                     }
                     .fontWeight(.semibold)
@@ -39,7 +35,6 @@ struct SettingsView: View {
             }
             .onAppear {
                 draft = env.settings
-                tailnetAuthKey = ""
             }
         }
     }
@@ -137,12 +132,24 @@ struct SettingsView: View {
             Toggle("后台保活体检", isOn: $draft.backgroundKeepAlive)
 
             if env.tailnetKind == .embedded {
-                SecureField("Tailnet Auth Key（可选）", text: $tailnetAuthKey)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                Text("内嵌模式首次登录需要 authkey；留空则尝试复用已有节点状态。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                LabeledContent("节点状态") {
+                    Text(env.connection.nodeDetail ?? env.connection.status.label)
+                        .foregroundStyle(env.connection.status.isActive ? .green : .secondary)
+                }
+
+                Button {
+                    env.presentTailnetLogin()
+                } label: {
+                    Label("登录 Tailscale 账号", systemImage: "person.badge.key")
+                }
+
+                if let url = env.connection.loginURL {
+                    Button {
+                        UIPasteboard.general.string = url.absoluteString
+                    } label: {
+                        Label("复制登录链接", systemImage: "doc.on.doc")
+                    }
+                }
             }
 
             Button {
@@ -153,7 +160,7 @@ struct SettingsView: View {
         } header: {
             Text("Tailscale")
         } footer: {
-            Text("内嵌模式需要链接 libtailscale；未链接时自动回退到系统 Tailscale App 隧道。iOS 不允许第三方在后台长期维持隧道，系统级 Tailscale 由它自己的 VPN 配置保活。")
+            Text("内嵌模式：App 进程内运行 Tailscale 节点，应用内全部网络请求都经 tailnet 出口，无需安装其它 App。首次使用需在自动弹出的网页里登录 Tailscale 账号，登录状态保存在本机，之后自动恢复。")
         }
     }
 

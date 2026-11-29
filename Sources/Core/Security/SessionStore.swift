@@ -42,7 +42,6 @@ struct SessionStore {
     private let keychain: KeychainStore
     private let sessionAccount = "auth.session"
     private let gatewayTokenAccount = "gateway.token"
-    private let tailnetKeyAccount = "tailnet.authkey"
     private let deviceIDAccount = "device.id"
 
     init(keychain: KeychainStore = KeychainStore()) {
@@ -92,21 +91,4 @@ struct SessionStore {
         try? keychain.save(Data(value.utf8), account: deviceIDAccount)
         return value
     }
-
-    // MARK: Tailscale authkey（内嵌模式）
-
-    func saveTailnetAuthKey(_ key: String) throws {
-        if key.isEmpty {
-            try? keychain.delete(account: tailnetKeyAccount)
-            return
-        }
-        try keychain.save(Data(key.utf8), account: tailnetKeyAccount, protection: .deviceUnlocked)
-    }
-
-    func loadTailnetAuthKey() -> String? {
-        guard let data = keychain.read(account: tailnetKeyAccount) else { return nil }
-        return String(data: data, encoding: .utf8)
-    }
-
-    var hasTailnetAuthKey: Bool { loadTailnetAuthKey() != nil }
 }

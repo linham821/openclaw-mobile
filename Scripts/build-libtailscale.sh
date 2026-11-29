@@ -1,44 +1,39 @@
 #!/usr/bin/env bash
-# 构建 libtailscale（C 静态库）并给出接入步骤。
+# 构建 libtailscale（iOS arm64 静态库），供「内嵌 Tailscale」使用。
 #
-# 前置：
-#   - Xcode（含 iOS SDK）
-#   - Go 1.22+（https://go.dev/dl/）
+# 前置：Xcode（含 iOS SDK）+ Go 1.22+
+# 产物：vendor/libtailscale/libtailscale_ios.a
 #
-# 产物：lib/libtailscale.a + tailscale.h
-# 接入（一次性）：
-#   1. 把 libtailscale.a 与 tailscale.h 加入 Xcode 工程（Build Phases → Link Binary With Libraries）
-#   2. Target → Build Settings → Other Swift Flags 追加 -D OPENCLAW_EMBEDDED_TAILSCALE
-#   3. 链接系统库：-lresolv（Build Settings → Other Linker Flags）
-#   4. 在设置里把「连接方式」切到「内嵌 Tailscale」，必要时填 tailnet auth key
+# 打开内嵌模式需要在编译时追加两项设置（CI 已自动化，见 .github/workflows/embedded.yml）：
+#   OTHER_LDFLAGS="-ltailscale_ios -lresolv -Wl,-no_compact_unwind"
+#   LIBRARY_SEARCH_PATHS="<本目录>/vendor/libtailscale"
+#   SWIFT_ACTIVE_COMPILATION_CONDITIONS="OPENCLAW_EMBEDDED_TAILSCALE"
 #
-# 说明：libtailscale 以 userspace 方式接入 tailnet，不需要 Network Extension 权限；
-# 但 iOS 对后台进程有约束，回前台时会自动重新拉起（见 EmbeddedTailnetConnection）。
+# 说明：libtailscale 以 userspace（tsnet + gVisor）方式接入 tailnet，
+# 不需要 Network Extension 权限，也不会接管系统流量；应用内 URLSession 通过
+# tailscale_loopback 提供的 SOCKS5 走出 tailnet。
 
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$ROOT/vendor/libtailscale"
-OUT="$ROOT/lib"
 
 if ! command -v go >/dev/null 2>&1; then
   echo "未检测到 Go，请先安装：brew install go（或从 go.dev 下载）" >&2
   exit 1
 fi
 
-mkdir -p "$OUT"
 if [ ! -d "$WORK/.git" ]; then
+  mkdir -p "$ROOT/vendor"
   git clone --depth 1 https://github.com/tailscale/libtailscale.git "$WORK"
 fi
 
 cd "$WORK"
-echo "==> 使用 Go $(go version | awk '{print $3}') 构建 iOS 静态库"
-# 目标：arm64 iOS 真机 + arm64 模拟器（Apple Silicon）
-GOOS=ios GOARCH=arm64 CGO_ENABLED=1 \
-  go build -buildmode=c-archive -o "$OUT/libtailscale.a" .
+echo "==> 使用 $(go version | awk '{print $3}') 构建 iOS 静态库（make c-archive-ios）"
+make c-archive-ios
 
 echo "==> 产物："
-ls -lh "$OUT/libtailscale.a" "$WORK/tailscale.h"
+ls -lh "$WORK/libtailscale_ios.a"
 echo
-echo "下一步：把 $OUT/libtailscale.a 和 $WORK/tailscale.h 拖进 Xcode，"
-echo "并在 Other Swift Flags 加上 -D OPENCLAW_EMBEDDED_TAILSCALE。"
+echo "在 Xcode 里编译时把上面三项设置加到 Target 的 Build Settings 即可。"
+echo "真机未签名包：.github/workflows/embedded.yml；TestFlight：.github/workflows/testflight.yml。"

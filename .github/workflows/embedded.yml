@@ -1,0 +1,106 @@
+name: 内嵌 Tailscale 真机包
+
+# 产出：链接 libtailscale 的 arm64 真机包（未签名 IPA）。
+# 下载后用 Sideloadly / AltStore 以自己的 Apple ID 重签名安装；
+# 需要签名版 + TestFlight 请用 testflight.yml。
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: embedded-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  LIBTAILSCALE_REF: dacde75057ff350e146505829beff446e6823966
+
+jobs:
+  embedded-ipa:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 环境信息
+        run: |
+          xcodebuild -version
+          go version || true
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          cache: false
+
+      - name: 构建 libtailscale（iOS arm64 静态库）
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/tailscale/libtailscale.git vendor/libtailscale
+          cd vendor/libtailscale
+          git fetch --depth 1 origin "$LIBTAILSCALE_REF"
+          git checkout -q FETCH_HEAD
+          make c-archive-ios
+          ls -lh libtailscale_ios.a
+
+      - name: 编译 App（Release，内嵌 Tailscale）
+        run: |
+          set -o pipefail
+          LIB="$PWD/vendor/libtailscale"
+          if ! xcodebuild build \
+            -project OpenClawMobile.xcodeproj \
+            -scheme OpenClawMobile \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build-embedded \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            SWIFT_ACTIVE_COMPILATION_CONDITIONS='OPENCLAW_EMBEDDED_TAILSCALE' \
+            LIBRARY_SEARCH_PATHS="$LIB" \
+            HEADER_SEARCH_PATHS="$LIB" \
+            OTHER_LDFLAGS="-ltailscale_ios -lresolv -Wl,-no_compact_unwind" \
+            > embedded.log 2>&1; then
+            echo "===== 编译错误 ====="
+            grep -E "error:" embedded.log | head -40
+            echo "===== 日志尾部 ====="
+            tail -40 embedded.log
+            exit 1
+          fi
+          tail -5 embedded.log
+
+      - name: 校验产物
+        run: |
+          set -euo pipefail
+          APP=$(find build-embedded/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
+          test -n "$APP"
+          echo "app=$APP"
+          lipo -info "$APP/OpenClawMobile"
+          # Go 运行时与 tsnet 的符号必须真的链进去了
+          if ! nm -a "$APP/OpenClawMobile" 2>/dev/null | grep -qi "tsnet"; then
+            echo "警告：未在可执行文件中找到 tsnet 符号，请检查链接参数" >&2
+          fi
+          nm -a "$APP/OpenClawMobile" 2>/dev/null | grep -i "tailscale" | head -5 || true
+
+      - name: 打包 IPA
+        run: |
+          set -euo pipefail
+          APP=$(find build-embedded/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
+          rm -rf Payload OpenClaw-embedded-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry OpenClaw-embedded-unsigned.ipa Payload
+          ls -lh OpenClaw-embedded-unsigned.ipa
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist"
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenClaw-embedded-unsigned-ipa
+          path: |
+            OpenClaw-embedded-unsigned.ipa
+            embedded.log
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 失败摘要
+        if: failure()
+        run: |
+          echo "### 内嵌 Tailscale 构建失败" >> "$GITHUB_STEP_SUMMARY"
+          grep -E "error:" embedded.log 2>/dev/null | head -40 >> "$GITHUB_STEP_SUMMARY" || true

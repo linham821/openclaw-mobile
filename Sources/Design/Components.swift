@@ -10,6 +10,7 @@ struct StatusPill: View {
         switch status {
         case .active: return .green
         case .activating: return .orange
+        case .needsLogin: return .blue
         case .failed: return .red
         case .inactive: return .secondary
         }
@@ -19,6 +20,7 @@ struct StatusPill: View {
         switch status {
         case .active: return "bolt.horizontal.circle.fill"
         case .activating: return "arrow.triangle.2.circlepath"
+        case .needsLogin: return "person.badge.key.fill"
         case .failed: return "exclamationmark.triangle.fill"
         case .inactive: return "bolt.slash.fill"
         }

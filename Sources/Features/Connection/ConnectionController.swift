@@ -12,6 +12,13 @@ final class ConnectionController {
     /// 最近一次成功连接的时间，用于展示「连接时长/新鲜度」
     private(set) var connectedAt: Date?
     private(set) var isAutoRetrying = false
+    /// 内嵌节点给出的网页登录地址
+    private(set) var loginURL: URL?
+
+    /// 需要打开 Tailscale 网页登录时回调（界面据此自动弹登录页）
+    var onLoginRequired: ((URL) -> Void)?
+    /// 底层 URLSession 被替换时回调（代理地址变化，上层 client 需要重建）
+    var onSessionReplaced: (() -> Void)?
 
     private var connection: TailnetConnection
     private var probe: ReachabilityProbe
@@ -27,9 +34,13 @@ final class ConnectionController {
         self.kind = kind
         self.connection = connection
         self.probe = ReachabilityProbe(session: connection.urlSession)
+        bind(connection)
     }
 
     var urlSession: URLSession { connection.urlSession }
+
+    /// 内嵌节点自报的状态摘要（已登录 IP / 需登录 / 等待批准…），由驱动回调镜像过来
+    private(set) var nodeDetail: String?
 
     var displayDetail: String {
         switch status {
@@ -38,6 +49,8 @@ final class ConnectionController {
                 return "\(kind.title) · \(probe.latencyMilliseconds) ms"
             }
             return kind.title
+        case .needsLogin:
+            return "需要在网页中登录 Tailscale 账号"
         case .failed(let reason):
             return reason
         case .activating:
@@ -63,12 +76,16 @@ final class ConnectionController {
         guard newKind != kind else { return }
         connection.deactivate()
         connection = TailnetConnectionFactory.make(kind: newKind)
-        // 驱动变了，探测必须换用新驱动持有的 URLSession（内嵌模式要挂本地代理）
+        bind(connection)
+        // 驱动变了，探测必须换用新驱动持有的 URLSession（内嵌模式要挂 SOCKS5 代理）
         probe = ReachabilityProbe(session: connection.urlSession)
         kind = newKind
         status = .inactive
         connectedAt = nil
         lastProbe = nil
+        loginURL = nil
+        nodeDetail = nil
+        onSessionReplaced?()
     }
 
     /// 连接并探测。auto 为 true 时会失败自动重试（指数退避）。
@@ -76,6 +93,7 @@ final class ConnectionController {
         retryTask?.cancel()
         if connection.kind != kind {
             connection = TailnetConnectionFactory.make(kind: kind)
+            bind(connection)
             probe = ReachabilityProbe(session: connection.urlSession)
         }
         status = .activating
@@ -83,6 +101,9 @@ final class ConnectionController {
 
         do {
             try await connection.activate()
+        } catch TailnetError.loginRequired(let url) {
+            presentLogin(url)
+            return
         } catch {
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             status = .failed(message)
@@ -91,10 +112,13 @@ final class ConnectionController {
             return
         }
 
+        // 内嵌模式在激活时才生成带 SOCKS5 代理的会话，必须换用新会话再探测
+        rebuildProbe()
         await probeWithRetry(maxAttempts: 3)
 
         if status.isActive {
             connectedAt = Date()
+            loginURL = nil
             startMonitoring()
             DiagnosticLog.shared.info("网关可达，耗时 \(lastProbe?.latencyMilliseconds ?? 0)ms")
         } else {
@@ -110,6 +134,7 @@ final class ConnectionController {
         status = .inactive
         connectedAt = nil
         lastProbe = nil
+        loginURL = nil
         DiagnosticLog.shared.info("已断开 tailnet 连接")
     }
 
@@ -133,12 +158,87 @@ final class ConnectionController {
         return result
     }
 
-    /// 回到前台时调用：网络路径可能已变化，重新探测
+    /// 回到前台时调用：网络路径可能已变化，重新探测；必要时整体重建内嵌节点
     func handleForeground() async {
         if status.isActive {
             await refreshProbe()
-        } else if settings.autoConnectOnLaunch {
+            if case .failed = status {
+                retryTask?.cancel()
+                retryTask = nil
+                DiagnosticLog.shared.warning("前台恢复后网关不可达，重建 tailnet 传输")
+                await restartTransport()
+            }
+        } else if settings.autoConnectOnLaunch || status.needsLogin {
             await connect(auto: true)
+        }
+    }
+
+    // MARK: - 内嵌登录 / 传输重建
+
+    private func bind(_ connection: TailnetConnection) {
+        guard let embedded = connection as? EmbeddedTailnetConnection else { return }
+        embedded.onLoginRequired = { [weak self] url in
+            Task { @MainActor in self?.presentLogin(url) }
+        }
+        embedded.onReady = { [weak self] in
+            Task { @MainActor in await self?.handleTailnetReady() }
+        }
+        embedded.onDetailChange = { [weak self] detail in
+            Task { @MainActor in self?.nodeDetail = detail }
+        }
+    }
+
+    private func presentLogin(_ url: URL) {
+        loginURL = url
+        status = .needsLogin(url)
+        DiagnosticLog.shared.info("Tailscale 需要网页登录，等待用户在浏览器完成授权")
+        onLoginRequired?(url)
+    }
+
+    /// 网页登录完成（节点变 Running）后自动重探网关
+    func handleTailnetReady() async {
+        guard !status.isActive else { return }
+        DiagnosticLog.shared.info("Tailscale 节点已就绪，重新探测网关")
+        status = .activating
+        rebuildProbe()
+        await probeWithRetry(maxAttempts: 2)
+        if status.isActive {
+            connectedAt = Date()
+            loginURL = nil
+            startMonitoring()
+        } else {
+            scheduleRetryIfNeeded(auto: true)
+        }
+    }
+
+    private func rebuildProbe() {
+        probe = ReachabilityProbe(session: connection.urlSession)
+        onSessionReplaced?()
+    }
+
+    /// iOS 挂起后 loopback 监听可能被系统回收：整体重启节点（身份已持久化，恢复很快）
+    private func restartTransport() async {
+        status = .activating
+        do {
+            try await connection.restart()
+        } catch TailnetError.loginRequired(let url) {
+            presentLogin(url)
+            return
+        } catch {
+            let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            status = .failed(message)
+            DiagnosticLog.shared.error("重建 tailnet 传输失败：\(message)")
+            scheduleRetryIfNeeded(auto: true)
+            return
+        }
+        rebuildProbe()
+        await probeWithRetry(maxAttempts: 2)
+        if status.isActive {
+            connectedAt = Date()
+            loginURL = nil
+            startMonitoring()
+        } else {
+            scheduleRetryIfNeeded(auto: true)
         }
     }
 

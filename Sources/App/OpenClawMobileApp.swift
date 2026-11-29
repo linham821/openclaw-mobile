@@ -21,6 +21,7 @@ struct RootView: View {
     @Environment(AppEnvironment.self) private var env
 
     var body: some View {
+        @Bindable var env = env
         Group {
             switch env.auth.phase {
             case .authenticated:
@@ -33,6 +34,13 @@ struct RootView: View {
         }
         .animation(.easeInOut(duration: 0.22), value: env.auth.phase)
         .task { await env.bootstrap() }
+        // 内嵌节点首次使用需要网页登录 Tailscale：启动拿到链接后自动弹出
+        .sheet(item: $env.tailnetLoginRequest) { request in
+            TailscaleLoginView(url: request.url) {
+                env.finishTailnetLogin()
+            }
+            .ignoresSafeArea()
+        }
     }
 }
 

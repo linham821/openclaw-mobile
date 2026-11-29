@@ -17,6 +17,8 @@ final class AppEnvironment {
     var showSettings = false
     var agentTargets: [String] = []
     var connectionTestMessage: String?
+    /// 需要弹出 Tailscale 网页登录时由 RootView 呈现
+    var tailnetLoginRequest: TailnetLoginRequest?
 
     private let settingsStore: SettingsStore
     private let sessionStore: SessionStore
@@ -46,6 +48,15 @@ final class AppEnvironment {
         self.chat.onAuthenticationExpired = { [weak self] in
             self?.auth.lock()
         }
+        // 内嵌节点需要网页登录：启动/连接过程中自动弹出登录页（同一时间只弹一次）
+        self.connection.onLoginRequired = { [weak self] url in
+            guard let self, self.tailnetLoginRequest == nil else { return }
+            self.tailnetLoginRequest = TailnetLoginRequest(url: url)
+        }
+        // 代理地址变化意味着 URLSession 换了，client 必须跟着换
+        self.connection.onSessionReplaced = { [weak self] in
+            self?.rebuildClient()
+        }
     }
 
     // MARK: - 生命周期
@@ -72,7 +83,11 @@ final class AppEnvironment {
             BackgroundRefreshCoordinator.shared.schedule()
         }
 
-        if auth.phase == .authenticated, settings.autoConnectOnLaunch {
+        if tailnetKind == .embedded {
+            // 内嵌节点与账号登录无关：App 一启动就把 tailnet 拉起来，
+            // 未登录时会立刻弹出 Tailscale 网页登录，登录状态持久化在本机
+            await connection.connect(auto: false)
+        } else if auth.phase == .authenticated, settings.autoConnectOnLaunch {
             await connection.connect(auto: true)
         }
         DiagnosticLog.shared.info("应用启动完成，Tailnet 驱动：\(tailnetKind.title)")
@@ -161,6 +176,21 @@ final class AppEnvironment {
         }
     }
 
+    /// 打开 Tailscale 网页登录：已拿到登录链接就直接弹，否则重新连接让节点给出链接
+    func presentTailnetLogin() {
+        if let url = connection.loginURL {
+            tailnetLoginRequest = TailnetLoginRequest(url: url)
+        } else {
+            reconnect()
+        }
+    }
+
+    /// 用户在登录页点完成后：收起页面并重试连接
+    func finishTailnetLogin() {
+        tailnetLoginRequest = nil
+        reconnect()
+    }
+
     func testConnection() async {
         connectionTestMessage = "正在测试…"
         let result = await connection.refreshProbeForTest()
@@ -215,6 +245,12 @@ final class AppEnvironment {
         }
     }
     #endif
+}
+
+/// 包装 URL 以便 SwiftUI `.sheet(item:)` 使用（同一时间只弹一个登录页）
+struct TailnetLoginRequest: Identifiable, Equatable {
+    let id = UUID()
+    let url: URL
 }
 
 #if DEBUG

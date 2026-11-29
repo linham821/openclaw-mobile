@@ -26,6 +26,7 @@
 		6E6A572EC49946F4EB918760 /* ChatRequestTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC49CD1EDED28F962288E420 /* ChatRequestTests.swift */; };
 		72E276FD06F4E091EFA68E0E /* AppSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C1CDF8AEE09839DD7D58B64 /* AppSettings.swift */; };
 		77A76A4835239123CA9B047C /* ConnectionController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9EAC4775B2091A78119F1E5B /* ConnectionController.swift */; };
+		A1B2C3D4E5F60718293A4B5C /* TailscaleLoginView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1C2D3E4F5061728394A5B6C /* TailscaleLoginView.swift */; };
 		7DA59B6AE3DBB0DC457B2DA5 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7720F3A0AACE71C1C9B897A1 /* KeychainStore.swift */; };
 		7F4ABFDEF08C2ADEE355464C /* RetryPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 184EB40759E0FF11AAD74805 /* RetryPolicy.swift */; };
 		8384BA804CF91DCA3787C4B5 /* BackgroundRefresh.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2652200E83430D6347811F21 /* BackgroundRefresh.swift */; };
@@ -90,6 +91,7 @@
 		921D4721CF554602FC353179 /* ChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatView.swift; sourceTree = "<group>"; };
 		96B434321C1312415A10D2DB /* AppEnvironment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppEnvironment.swift; sourceTree = "<group>"; };
 		9EAC4775B2091A78119F1E5B /* ConnectionController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionController.swift; sourceTree = "<group>"; };
+		B1C2D3E4F5061728394A5B6C /* TailscaleLoginView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TailscaleLoginView.swift; sourceTree = "<group>"; };
 		A222F9BE42D1B7681D65539A /* SessionFactory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionFactory.swift; sourceTree = "<group>"; };
 		A30C4FAC53012814F4AF8457 /* SSEParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSEParser.swift; sourceTree = "<group>"; };
 		A322E7A9B9AFABA037E6608A /* PasskeyService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasskeyService.swift; sourceTree = "<group>"; };
@@ -303,6 +305,7 @@
 			isa = PBXGroup;
 			children = (
 				9EAC4775B2091A78119F1E5B /* ConnectionController.swift */,
+				B1C2D3E4F5061728394A5B6C /* TailscaleLoginView.swift */,
 			);
 			path = Connection;
 			sourceTree = "<group>";
@@ -443,6 +446,7 @@
 				526A3B7593C26BA899B44061 /* Components.swift in Sources */,
 				0FB74221C795F0ABB3FCF58D /* ComposerBar.swift in Sources */,
 				77A76A4835239123CA9B047C /* ConnectionController.swift in Sources */,
+				A1B2C3D4E5F60718293A4B5C /* TailscaleLoginView.swift in Sources */,
 				8B92A24C424A7863036A4EA7 /* DiagnosticLog.swift in Sources */,
 				D9E36592899FB9B636C19437 /* DiagnosticsView.swift in Sources */,
 				3CF254C2988CF0EF58C2FE15 /* EmbeddedTailnetConnection.swift in Sources */,
