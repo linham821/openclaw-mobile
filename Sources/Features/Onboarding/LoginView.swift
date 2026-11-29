@@ -159,18 +159,43 @@ struct LoginView: View {
                     SecureField("网关 Bearer Token", text: $tokenInput)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .font(.system(.body, design: .monospaced))
+
+                    Button {
+                        if let text = UIPasteboard.general.string {
+                            tokenInput = text
+                        }
+                    } label: {
+                        Label("从剪贴板粘贴", systemImage: "doc.on.clipboard")
+                    }
+
+                    if !tokenInput.isEmpty {
+                        Text("已输入 \(OpenClawClient.normalizedToken(tokenInput).count) 个字符（自动去掉引号、Bearer 前缀与换行）")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 } header: {
                     Text("手动令牌")
                 } footer: {
-                    Text("令牌等价于网关 operator 权限，仅保存在本机钥匙串。可在 Mac 上执行 openclaw gateway token 查看。")
+                    Text("在 Mac 上打开 ~/.openclaw/openclaw.json，复制 gateway.auth.token 的值。令牌等价于网关 operator 权限，仅保存在本机钥匙串。")
                 }
 
                 Section {
-                    Button("验证并登录") {
-                        showTokenSheet = false
-                        Task { await env.auth.signInWithToken(tokenInput, settings: env.settings) }
+                    if let message = env.auth.lastErrorMessage, showTokenSheet {
+                        Text(message)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
                     }
-                    .disabled(tokenInput.trimmingCharacters(in: .whitespaces).isEmpty)
+
+                    Button("验证并登录") {
+                        Task {
+                            await env.auth.signInWithToken(tokenInput, settings: env.settings)
+                            if env.auth.phase == .authenticated {
+                                showTokenSheet = false
+                            }
+                        }
+                    }
+                    .disabled(OpenClawClient.normalizedToken(tokenInput).isEmpty || isWorking)
                 }
             }
             .navigationTitle("令牌登录")

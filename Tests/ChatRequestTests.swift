@@ -2,6 +2,16 @@ import XCTest
 @testable import OpenClawMobile
 
 final class ChatRequestTests: XCTestCase {
+    // MARK: - 令牌清洗（登录 401 的常见来源）
+
+    func testNormalizedTokenStripsQuotesBearerAndInvisibleChars() {
+        XCTAssertEqual(OpenClawClient.normalizedToken("  \"abc123\"  "), "abc123")
+        XCTAssertEqual(OpenClawClient.normalizedToken("Bearer abc123\n"), "abc123")
+        XCTAssertEqual(OpenClawClient.normalizedToken("authorization: Bearer abc123"), "abc123")
+        XCTAssertEqual(OpenClawClient.normalizedToken("\\\"abc123\\\""), "abc123")
+        XCTAssertEqual(OpenClawClient.normalizedToken("abc\u{200B}123\u{FEFF}"), "abc123")
+    }
+
     private func decode(_ data: Data) throws -> [String: Any] {
         let object = try JSONSerialization.jsonObject(with: data)
         return try XCTUnwrap(object as? [String: Any])

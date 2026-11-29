@@ -32,10 +32,16 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _authorized(self):
+        return self.headers.get("Authorization", "") == "Bearer demo-token"
+
     def do_GET(self):
         if self.path.startswith("/health"):
             self._json({"ok": True, "status": "live"})
         elif self.path.startswith("/v1/models"):
+            if not self._authorized():
+                self._json({"error": {"message": "Unauthorized", "type": "unauthorized"}}, status=401)
+                return
             self._json({"data": [{"id": "openclaw/coordinator"}]})
         else:
             self._json({"error": {"message": "not found"}}, status=404)
@@ -52,8 +58,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": {"message": "not found"}}, status=404)
             return
 
-        if self.headers.get("Authorization", "") != "Bearer demo-token":
-            self._json({"error": {"message": "invalid token", "type": "unauthorized"}}, status=401)
+        if not self._authorized():
+            self._json({"error": {"message": "Unauthorized", "type": "unauthorized"}}, status=401)
             return
 
         self.send_response(200)

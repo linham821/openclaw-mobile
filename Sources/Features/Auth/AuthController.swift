@@ -177,7 +177,7 @@ final class AuthController {
 
     func signInWithToken(_ token: String, settings: AppSettings) async {
         lastErrorMessage = nil
-        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = OpenClawClient.normalizedToken(token)
         guard !trimmed.isEmpty else {
             lastErrorMessage = "令牌不能为空"
             return
@@ -198,13 +198,20 @@ final class AuthController {
             session = newSession
             phase = .authenticated
             UserDefaults.standard.set(true, forKey: Self.didSignInKey)
-            DiagnosticLog.shared.info("手动令牌验证通过")
+            DiagnosticLog.shared.info("手动令牌验证通过（长度 \(trimmed.count)）")
             onAuthenticated?()
         } catch {
             phase = .locked
-            lastErrorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            DiagnosticLog.shared.error("令牌验证失败：\(lastErrorMessage ?? "")")
+            lastErrorMessage = Self.loginFailureMessage(for: error, settings: settings, tokenLength: trimmed.count)
+            DiagnosticLog.shared.error("令牌验证失败：\(error.localizedDescription)")
         }
+    }
+
+    private static func loginFailureMessage(for error: Error, settings: AppSettings, tokenLength: Int) -> String {
+        if let appError = error as? AppError, case .unauthorized = appError {
+            return "网关拒绝了该令牌（401）。请确认复制的是 \(settings.host):\(settings.port) 这台机器 openclaw.json 里 gateway.auth.token 的完整值（当前输入 \(tokenLength) 位）。"
+        }
+        return (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
     }
 
     // MARK: - 会话维护

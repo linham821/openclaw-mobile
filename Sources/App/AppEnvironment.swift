@@ -247,6 +247,24 @@ final class AppEnvironment {
         settings.requireAuthentication = false
         settings.autoConnectOnLaunch = true
         connection.apply(settings: settings)
+        syncChat()
+
+        // 指定了 -DemoLoginToken 时不走“跳过登录”，而是完整跑一遍真实登录链路：
+        // /v1/models 校验令牌 → 写钥匙串会话 → 进入主界面
+        if let loginToken = demo.loginToken {
+            auth.bootstrap(settings: settings)
+            await connection.connect(auto: false)
+            await auth.signInWithToken(loginToken, settings: settings)
+            let ok = auth.phase == .authenticated
+            DiagnosticLog.shared.info("令牌登录链路：\(ok ? "成功" : "失败：\(auth.lastErrorMessage ?? "未知")")")
+            guard ok else { return }
+            if let message = demo.message {
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                chat.send(text: message)
+            }
+            return
+        }
+
         auth.adoptDemoSession(token: demo.token)
         syncChat()
         await connection.connect(auto: false)
@@ -272,6 +290,8 @@ struct DemoLaunchConfig {
     var port = 18789
     var token = "demo-token"
     var message: String?
+    /// 传入后走真实的令牌登录链路（用于在模拟器里验证登录，而不是直接跳过）
+    var loginToken: String?
 
     init?(arguments: [String]) {
         guard arguments.contains("-DemoMode") else { return nil }
@@ -283,6 +303,7 @@ struct DemoLaunchConfig {
         port = Int(value(after: "-DemoPort") ?? "") ?? port
         token = value(after: "-DemoToken") ?? token
         message = value(after: "-DemoMessage")
+        loginToken = value(after: "-DemoLoginToken")
     }
 }
 #endif

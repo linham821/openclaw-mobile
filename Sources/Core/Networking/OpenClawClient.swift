@@ -30,6 +30,25 @@ struct OpenClawClient {
 
     // MARK: - 模型/agent 列表
 
+    /// 兼容各种“复制方式”得到的令牌：JSON 引号、转义反斜杠、Bearer 前缀、换行、零宽字符
+    /// 都会导致网关回 401，这里统一清洗
+    static func normalizedToken(_ raw: String) -> String {
+        var text = raw
+        text = text.replacingOccurrences(of: "\u{200B}", with: "")
+        text = text.replacingOccurrences(of: "\u{FEFF}", with: "")
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.lowercased().hasPrefix("authorization:") {
+            text = String(text.dropFirst("authorization:".count))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if text.lowercased().hasPrefix("bearer") {
+            text = String(text.dropFirst("bearer".count))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        text = text.trimmingCharacters(in: CharacterSet(charactersIn: "\"'`\\"))
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     func listAgentTargets(settings: AppSettings, token: String) async throws -> [String] {
         guard let url = settings.modelsURL else {
             throw AppError.invalidConfiguration("网关地址无效")

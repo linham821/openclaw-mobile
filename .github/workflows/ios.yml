@@ -72,8 +72,27 @@ jobs:
             xcrun simctl launch "$DEVICE" com.openclaw.mobile -DemoMode -DemoHost 127.0.0.1 -DemoPort 18789 -DemoToken demo-token -DemoMessage "你好，试运行一下" || true
             sleep 9
             xcrun simctl io "$DEVICE" screenshot artifacts/02-chat.png || true
+
+            # 3) 真实令牌登录链路：不走 adoptDemoSession，而是 /v1/models 校验 → 存会话 → 进主界面
+            xcrun simctl terminate "$DEVICE" com.openclaw.mobile 2>/dev/null || true
+            xcrun simctl launch "$DEVICE" com.openclaw.mobile -DemoMode -DemoHost 127.0.0.1 -DemoPort 18789 -DemoLoginToken demo-token -DemoMessage "登录链路验证" || true
+            sleep 8
+            xcrun simctl io "$DEVICE" screenshot artifacts/03-login-token.png || true
+
+            # 4) 错误令牌：必须停在登录页并提示 401，不能假装登录成功
+            xcrun simctl terminate "$DEVICE" com.openclaw.mobile 2>/dev/null || true
+            xcrun simctl launch "$DEVICE" com.openclaw.mobile -DemoMode -DemoHost 127.0.0.1 -DemoPort 18789 -DemoLoginToken wrong-token || true
+            sleep 6
+            xcrun simctl io "$DEVICE" screenshot artifacts/04-login-error.png || true
+
             xcrun simctl spawn "$DEVICE" log show --last 3m --predicate 'process == "OpenClawMobile"' > artifacts/app.log 2>&1 || true
             kill $MOCK_PID 2>/dev/null || true
+
+            # 登录链路必须有成功记录，否则直接判失败（防止“看起来能跑”）
+            if ! grep -q "令牌登录链路：成功" artifacts/app.log; then
+              echo "::error::令牌登录链路未成功"
+              exit 1
+            fi
           fi
           ls -la artifacts || true
 
