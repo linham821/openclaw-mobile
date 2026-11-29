@@ -54,6 +54,10 @@ final class ChatStore {
     private var bridgeSessionToken: String?
     private var streamTask: Task<Void, Never>?
     private var streamingMessageID: UUID?
+    /// 已收到但还没显示出来的文字：网关常常一次吐一大段，先入队再匀速放出，
+    /// 避免整段回答“啪”地一次性出现
+    private var revealBuffer = ""
+    private var revealTask: Task<Void, Never>?
 
     var onAuthenticationExpired: (() -> Void)?
 
@@ -205,6 +209,7 @@ final class ChatStore {
         streamTask?.cancel()
         streamTask = nil
         wasStopped = true
+        flushReveal()
         isStreaming = false
         if let id = streamingMessageID, let index = thread.messages.firstIndex(where: { $0.id == id }) {
             thread.messages[index].state = .sent
@@ -238,6 +243,7 @@ final class ChatStore {
 
         let history = thread.messages.filter { $0.id != placeholder.id }
         var finished = false
+        var finishReason: String?
 
         do {
             for try await event in client.streamChat(
@@ -253,19 +259,12 @@ final class ChatStore {
                         message.serverID = serverID
                     }
                 case .textDelta(let delta):
-                    updateStreamingMessage { message in
-                        message.text += delta
-                    }
+                    enqueue(delta)
                 case .reasoningDelta:
                     break
                 case .finished(let reason):
                     finished = true
-                    updateStreamingMessage { message in
-                        message.state = .sent
-                        if message.text.isEmpty, reason == "closed" {
-                            message.text = "（网关未返回内容，请检查所配置 agent 的模型状态）"
-                        }
-                    }
+                    finishReason = reason
                 case .failed(let error):
                     updateStreamingMessage { message in
                         message.state = .failed
@@ -287,6 +286,18 @@ final class ChatStore {
             }
         }
 
+        // 把已收到但还没显示的文字放完，再收尾
+        await drainReveal()
+
+        if finished {
+            updateStreamingMessage { message in
+                message.state = .sent
+                if message.text.isEmpty, finishReason == "closed" {
+                    message.text = "（网关未返回内容，请检查所配置 agent 的模型状态）"
+                }
+            }
+        }
+
         if !finished, let id = streamingMessageID,
            let index = thread.messages.firstIndex(where: { $0.id == id }),
            thread.messages[index].state == .streaming {
@@ -301,6 +312,49 @@ final class ChatStore {
     private func setNeedsUIKick() {
         // 触发一次可观察状态变更，保证 isStreaming 的 UI（发送/停止按钮）及时刷新
         thread.updatedAt = Date()
+    }
+
+    // MARK: - 逐字放出
+
+    private func enqueue(_ delta: String) {
+        revealBuffer += delta
+        startRevealLoop()
+    }
+
+    private func startRevealLoop() {
+        guard revealTask == nil else { return }
+        revealTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                if self.revealBuffer.isEmpty { break }
+                // 缓冲越大放得越快：一段 500 字的内容约 0.5~1 秒出完
+                let take = max(2, min(28, (self.revealBuffer.count + 9) / 10))
+                let piece = String(self.revealBuffer.prefix(take))
+                self.revealBuffer.removeFirst(piece.count)
+                self.updateStreamingMessage { $0.text += piece }
+                try? await Task.sleep(nanoseconds: 28_000_000)
+            }
+            self?.revealTask = nil
+        }
+    }
+
+    /// 等剩余文字出完（最多 4 秒），保证收尾时气泡内容完整
+    private func drainReveal() async {
+        let deadline = Date().addingTimeInterval(4)
+        while !revealBuffer.isEmpty, Date() < deadline {
+            if revealTask == nil { startRevealLoop() }
+            try? await Task.sleep(nanoseconds: 40_000_000)
+        }
+        flushReveal()
+    }
+
+    private func flushReveal() {
+        revealTask?.cancel()
+        revealTask = nil
+        guard !revealBuffer.isEmpty else { return }
+        let rest = revealBuffer
+        revealBuffer = ""
+        updateStreamingMessage { $0.text += rest }
     }
 
     private func updateStreamingMessage(_ mutate: (inout ChatMessage) -> Void) {

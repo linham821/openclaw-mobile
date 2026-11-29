@@ -57,6 +57,23 @@ final class ChatRequestTests: XCTestCase {
         XCTAssertEqual(wireMessages.count, 1)
     }
 
+    func testOnlyLatestUserMessageIsSent() throws {
+        // 网关按 `user` 复用 agent session，历史不应随每轮重复发送
+        let body = try OpenClawClient.makeBody(
+            settings: AppSettings(),
+            conversationID: UUID(),
+            messages: [
+                ChatMessage(role: .user, text: "第一问"),
+                ChatMessage(role: .assistant, text: "第一答"),
+                ChatMessage(role: .user, text: "第二问"),
+            ]
+        )
+        let json = try decode(body)
+        let wireMessages = try XCTUnwrap(json["messages"] as? [[String: Any]])
+        XCTAssertEqual(wireMessages.count, 1)
+        XCTAssertEqual(wireMessages[0]["content"] as? String, "第二问")
+    }
+
     func testDocumentAttachmentBecomesPathHint() throws {
         let attachment = ChatAttachment(
             fileName: "需求.pdf",

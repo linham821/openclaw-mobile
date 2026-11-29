@@ -182,39 +182,24 @@ struct OpenClawClient {
 
     // MARK: - 请求构造
 
+    /// 每轮只发送「最新一条用户消息」。
+    ///
+    /// 网关对同一个 `user` 复用同一个 agent session（OpenAI HTTP API 的 Session behavior），
+    /// 上文已经保存在网关侧；再把本地整段历史塞进 `messages` 只会让每轮重复发送全部聊天记录。
     static func makeBody(settings: AppSettings, conversationID: UUID, messages: [ChatMessage]) throws -> Data {
-        let wire: [WireMessage] = messages.compactMap { message in
-            switch message.role {
-            case .system:
-                return WireMessage(role: "system", content: .text(message.text))
-            case .assistant:
-                guard !message.text.isEmpty else { return nil }
-                return WireMessage(role: "assistant", content: .text(message.text))
-            case .user:
-                var parts: [WirePart] = []
-                let trimmed = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty { parts.append(.text(trimmed)) }
-                for attachment in message.attachments {
-                    if attachment.isImage, let dataURL = Self.imageDataURL(for: attachment) {
-                        parts.append(.image(dataURL: dataURL))
-                    } else if let remote = attachment.remotePath {
-                        parts.append(.text("【附件】\(attachment.fileName) 已上传至：\(remote)"))
-                    }
-                }
-                if parts.isEmpty { return nil }
-                if parts.count == 1, parts[0].type == "text", let text = parts[0].text {
-                    // 只有文本分片时用字符串形式，兼容性最好
-                    return WireMessage(role: "user", content: .text(text))
-                }
-                return WireMessage(role: "user", content: .parts(parts))
-            }
+        guard let latest = messages.last(where: { $0.role == .user }) else {
+            throw AppError.invalidConfiguration("没有可发送的用户消息")
+        }
+        guard let latestWire = wireMessage(for: latest) else {
+            throw AppError.invalidConfiguration("消息内容为空")
         }
 
-        var finalMessages = wire
+        var finalMessages: [WireMessage] = []
         let systemPrompt = settings.systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         if !systemPrompt.isEmpty {
-            finalMessages.insert(WireMessage(role: "system", content: .text(systemPrompt)), at: 0)
+            finalMessages.append(WireMessage(role: "system", content: .text(systemPrompt)))
         }
+        finalMessages.append(latestWire)
 
         let request = ChatCompletionRequest(
             model: settings.modelTarget,
@@ -228,6 +213,33 @@ struct OpenClawClient {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]
         return try encoder.encode(request)
+    }
+
+    private static func wireMessage(for message: ChatMessage) -> WireMessage? {
+        switch message.role {
+        case .system:
+            return WireMessage(role: "system", content: .text(message.text))
+        case .assistant:
+            guard !message.text.isEmpty else { return nil }
+            return WireMessage(role: "assistant", content: .text(message.text))
+        case .user:
+            var parts: [WirePart] = []
+            let trimmed = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { parts.append(.text(trimmed)) }
+            for attachment in message.attachments {
+                if attachment.isImage, let dataURL = Self.imageDataURL(for: attachment) {
+                    parts.append(.image(dataURL: dataURL))
+                } else if let remote = attachment.remotePath {
+                    parts.append(.text("【附件】\(attachment.fileName) 已上传至：\(remote)"))
+                }
+            }
+            guard let first = parts.first else { return nil }
+            if parts.count == 1, first.type == "text", let text = first.text {
+                // 只有文本分片时用字符串形式，兼容性最好
+                return WireMessage(role: "user", content: .text(text))
+            }
+            return WireMessage(role: "user", content: .parts(parts))
+        }
     }
 
     private static func imageDataURL(for attachment: ChatAttachment) -> String? {

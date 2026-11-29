@@ -6,25 +6,9 @@ struct StatusPill: View {
     let status: TailnetStatus
     let detail: String
 
-    private var color: Color {
-        switch status {
-        case .active: return .green
-        case .activating: return .orange
-        case .needsLogin: return .blue
-        case .failed: return .red
-        case .inactive: return .secondary
-        }
-    }
+    private var color: Color { status.tint }
 
-    private var icon: String {
-        switch status {
-        case .active: return "bolt.horizontal.circle.fill"
-        case .activating: return "arrow.triangle.2.circlepath"
-        case .needsLogin: return "person.badge.key.fill"
-        case .failed: return "exclamationmark.triangle.fill"
-        case .inactive: return "bolt.slash.fill"
-        }
-    }
+    private var icon: String { status.iconName }
 
     var body: some View {
         HStack(spacing: 6) {
@@ -40,6 +24,29 @@ struct StatusPill: View {
         .background(color.opacity(0.12), in: Capsule())
         .overlay(Capsule().strokeBorder(color.opacity(0.25), lineWidth: 0.5))
         .accessibilityLabel("连接状态：\(status.label)，\(detail)")
+    }
+}
+
+/// 状态的外观定义：胶囊与导航栏图标共用，避免两处各写一份
+extension TailnetStatus {
+    var tint: Color {
+        switch self {
+        case .active: return .green
+        case .activating: return .orange
+        case .needsLogin: return .blue
+        case .failed: return .red
+        case .inactive: return .secondary
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .active: return "bolt.horizontal.circle.fill"
+        case .activating: return "arrow.triangle.2.circlepath"
+        case .needsLogin: return "person.badge.key.fill"
+        case .failed: return "exclamationmark.triangle.fill"
+        case .inactive: return "bolt.slash.fill"
+        }
     }
 }
 

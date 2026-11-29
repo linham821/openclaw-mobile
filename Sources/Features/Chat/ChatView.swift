@@ -149,9 +149,14 @@ struct ChatView: View {
             Button {
                 showSettings = true
             } label: {
-                StatusPill(status: env.connection.status, detail: env.connection.displayDetail)
+                Image(systemName: env.connection.status.iconName)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(env.connection.status.tint)
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("连接状态：\(env.connection.status.label)，点按打开设置")
         }
 
         ToolbarItem(placement: .principal) {
