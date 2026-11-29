@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   build-test-run:
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 45
     env:
       SCHEME: OpenClawMobile
@@ -27,30 +27,12 @@ jobs:
       - name: 编译（模拟器，免签名）
         run: |
           set -o pipefail
-          xcodebuild build \
-            -project "$PROJECT" -scheme "$SCHEME" \
-            -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-            | tee build.log | tail -n 120
+          xcodebuild build -project "$PROJECT" -scheme "$SCHEME" -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO | tee build.log | tail -n 120
 
       - name: 选择模拟器
         id: sim
         run: |
-          DEVICE=$(python3 - <<'PY'
-import json, subprocess
-data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
-candidates = []
-for runtime, devices in data["devices"].items():
-    if "iOS" not in runtime:
-        continue
-    for d in devices:
-        if d["name"].startswith("iPhone"):
-            candidates.append((runtime, d["udid"], d["name"]))
-candidates.sort()
-print(candidates[-1][1] if candidates else "")
-PY
-)
+          DEVICE=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; c=[x['udid'] for k,v in d.items() if 'iOS' in k for x in v if x['name'].startswith('iPhone')]; print(sorted(c)[-1] if c else '')")
           if [ -z "$DEVICE" ]; then echo "没有可用 iPhone 模拟器" >&2; exit 1; fi
           echo "device=$DEVICE" >> "$GITHUB_OUTPUT"
           echo "使用模拟器：$DEVICE"
@@ -58,23 +40,17 @@ PY
       - name: 单元测试
         run: |
           set -o pipefail
-          xcodebuild test \
-            -project "$PROJECT" -scheme "$SCHEME" \
-            -destination "id=${{ steps.sim.outputs.device }}" \
-            -derivedDataPath build \
-            -resultBundlePath TestResults.xcresult \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-            | tee test.log | tail -n 150
+          xcodebuild test -project "$PROJECT" -scheme "$SCHEME" -destination "id=${{ steps.sim.outputs.device }}" -derivedDataPath build -resultBundlePath TestResults.xcresult CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO | tee test.log | tail -n 150
 
       - name: 启动 App 并截图
         if: always()
         run: |
           DEVICE="${{ steps.sim.outputs.device }}"
+          mkdir -p artifacts
           xcrun simctl boot "$DEVICE" 2>/dev/null || true
           xcrun simctl bootstatus "$DEVICE" -b || true
           APP=$(find build/Build/Products -maxdepth 2 -name "OpenClawMobile.app" | head -1)
           echo "app=$APP"
-          mkdir -p artifacts
           if [ -n "$APP" ]; then
             xcrun simctl install "$DEVICE" "$APP" || true
             xcrun simctl launch "$DEVICE" com.openclaw.mobile || true

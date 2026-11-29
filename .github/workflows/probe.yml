@@ -1,0 +1,17 @@
+name: Probe
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "linux runner ok"
+
+  macos:
+    runs-on: macos-15
+    steps:
+      - run: xcodebuild -version
