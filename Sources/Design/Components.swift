@@ -134,7 +134,10 @@ struct AttachmentChip: View {
     private var subtitle: String {
         switch attachment.state {
         case .uploaded:
-            return attachment.remotePath.map { "已上传 · \(attachment.sizeDescription)" } ?? "已上传"
+            if attachment.remotePath != nil {
+                return "已上传 · \(attachment.sizeDescription)"
+            }
+            return "已上传"
         case .uploading:
             return "上传中 \(Int(attachment.progress * 100))%"
         case .failed:

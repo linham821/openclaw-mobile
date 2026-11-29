@@ -27,7 +27,14 @@ jobs:
       - name: 编译（模拟器，免签名）
         run: |
           set -o pipefail
-          xcodebuild build -project "$PROJECT" -scheme "$SCHEME" -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO | tee build.log | tail -n 120
+          if ! xcodebuild build -project "$PROJECT" -scheme "$SCHEME" -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO > build.log 2>&1; then
+            echo "===== 编译错误 ====="
+            grep -E "error:" build.log | head -40
+            echo "===== 日志尾部 ====="
+            tail -40 build.log
+            exit 1
+          fi
+          tail -10 build.log
 
       - name: 选择模拟器
         id: sim
