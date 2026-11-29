@@ -240,6 +240,20 @@ final class AppEnvironment {
 
     #if DEBUG
     /// 调试模式：跳过登录，直接连本地桩网关并发一条消息，用于 CI 截图与端到端验证
+    static func writeDemoMarker(_ line: String) {
+        guard let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        let url = dir.appendingPathComponent("demo-login.log")
+        guard let data = "\(line)\n".data(using: .utf8) else { return }
+        if let handle = try? FileHandle(forWritingTo: url) {
+            handle.seekToEndOfFile()
+            handle.write(data)
+            try? handle.close()
+        } else {
+            try? data.write(to: url)
+        }
+    }
+
+    /// 调试模式：跳过登录，直接连本地桩网关并发一条消息，用于 CI 截图与端到端验证
     private func startDemo(_ demo: DemoLaunchConfig) async {
         settings.host = demo.host
         settings.port = demo.port
@@ -257,6 +271,8 @@ final class AppEnvironment {
             await auth.signInWithToken(loginToken, settings: settings)
             let ok = auth.phase == .authenticated
             DiagnosticLog.shared.info("令牌登录链路：\(ok ? "成功" : "失败：\(auth.lastErrorMessage ?? "未知")")")
+            // 写标记文件供 CI 断言（DiagnosticLog 只留在内存里，log show 抓不到）
+            Self.writeDemoMarker(ok ? "ok" : "fail: \(auth.lastErrorMessage ?? "未知")")
             guard ok else { return }
             if let message = demo.message {
                 try? await Task.sleep(nanoseconds: 800_000_000)

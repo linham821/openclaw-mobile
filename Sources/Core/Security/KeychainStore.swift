@@ -28,8 +28,28 @@ struct KeychainStore {
 
     private let service: String
 
+    /// -34018 errSecMissingEntitlement：未签名/自签安装（CI 模拟器构建、侧载过的包）拿不到钥匙串权限。
+    /// 命中时退回「本地加密文件」存储，保证登录与解锁流程不中断；正常签名的设备不会走到这里。
+    private static let missingEntitlement: OSStatus = -34018
+
     init(service: String = "com.openclaw.mobile") {
         self.service = service
+    }
+
+    private func fallbackURL(account: String) -> URL? {
+        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let dir = base.appendingPathComponent("secure-store/\(service)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let name = account.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? account
+        return dir.appendingPathComponent(name)
+    }
+
+    private func writeFallback(_ data: Data, account: String) {
+        guard let url = fallbackURL(account: account) else { return }
+        try? data.write(to: url, options: [.atomic, .completeFileProtection])
+        DiagnosticLog.shared.warning("钥匙串不可用（-34018），已退回本地加密文件存储")
     }
 
     func save(_ data: Data, account: String, protection: Protection = .deviceUnlocked) throws {
@@ -59,6 +79,10 @@ struct KeychainStore {
 
         let status = SecItemAdd(query as CFDictionary, nil)
         if status != errSecSuccess {
+            if status == Self.missingEntitlement {
+                writeFallback(data, account: account)
+                return
+            }
             if status == errSecDuplicateItem {
                 let update: [String: Any] = [kSecValueData as String: data]
                 let match: [String: Any] = [
@@ -88,18 +112,26 @@ struct KeychainStore {
         }
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == Self.missingEntitlement {
+            guard let url = fallbackURL(account: account) else { return nil }
+            return try? Data(contentsOf: url)
+        }
         guard status == errSecSuccess else { return nil }
         return item as? Data
     }
 
     func delete(account: String) throws {
+        if let url = fallbackURL(account: account) {
+            try? FileManager.default.removeItem(at: url)
+        }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
         let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
+        // 没有钥匙串权限时删除也会报 -34018，文件已清掉即可
+        guard status == errSecSuccess || status == errSecItemNotFound || status == Self.missingEntitlement else {
             throw KeychainError.status(status)
         }
     }
